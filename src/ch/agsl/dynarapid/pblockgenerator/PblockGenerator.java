@@ -8,6 +8,7 @@
 
 
 package ch.agsl.dynarapid.pblockgenerator;
+import ch.agsl.dynarapid.GenerateDesign;
 import ch.agsl.dynarapid.databasegenerator.*;
 import ch.agsl.dynarapid.debug.*;
 import ch.agsl.dynarapid.entry.*;
@@ -30,6 +31,11 @@ import ch.agsl.dynarapid.vivado.*;
 
 import com.google.protobuf.MapEntryLite;
 import com.xilinx.rapidwright.design.Design;
+import com.xilinx.rapidwright.edif.EDIFHierCellInst;
+import com.xilinx.rapidwright.edif.EDIFHierNet;
+import com.xilinx.rapidwright.edif.EDIFHierPortInst;
+import com.xilinx.rapidwright.edif.EDIFNetlist;
+import com.xilinx.rapidwright.edif.EDIFTools;
 import com.xilinx.rapidwright.design.Module;
 import com.xilinx.rapidwright.design.ModuleInst;
 import com.xilinx.rapidwright.design.PBlockCorner;
@@ -85,6 +91,12 @@ public class PblockGenerator
     public static final double MAX_ASPECT = 1.5;
     //component.dcp with the logic sites scaled to the target utilization
     public ResourceElement need;
+    //Fewest map rows a shape can have: the unit's longest carry chain (see carryChainRows)
+    public int minRows = 1;
+    //Sizes ("rows x columns") that failed routing at some start column: not tried again at the
+    //others. A size too small for the unit's pins fails everywhere (fork_DATA_TYPE_ctrl_SIZE_4 on
+    //xcu55n: 1x1 failed at 12 start columns, a Vivado run each, while it looked for a third shape)
+    public Set<String> unroutedSizes = new HashSet<>();
 
     static ResourceElement required(ResourceElement dcp, double util)
     {
@@ -106,6 +118,8 @@ public class PblockGenerator
         component = new Component(d, licence);
         need = required(component.dcp, utilization);
         System.out.println("Pblock logic sites required: " + (need.clel + need.clem) + " for " + (component.dcp.clel + component.dcp.clem) + " used");
+        minRows = carryChainRows(component.moduleLoc.replaceAll("\\.dcp$", ".edf"));
+        System.out.println("Longest carry chain: " + minRows + " CARRY8, so shapes start at " + minRows + " rows");
         remove = r;
         shorten = s;
         status = true;
@@ -139,8 +153,83 @@ public class PblockGenerator
 
     }
 
-    //Columns a pblock spans are compared over this many map columns when ranking start columns
-    static final int PATTERN_COLUMNS = 3;
+    /*
+     * The longest chain of CARRY8 cells cascaded CO[7] -> CI in a synthesized netlist (1 without
+     * any, or without the EDIF). A chain sits in consecutive slices of one column, one map row
+     * each, so a shape with fewer rows never places: an n-bit adder or comparator needs about
+     * n/8 rows, and each shorter attempt is a failed Vivado run (addi_DATA_TYPE_i17 on xcu55n:
+     * 43 of its first 73 attempts, rows 1 and 2 at every start column).
+     */
+    public static int carryChainRows(String edf)
+    {
+        if(!new File(edf).exists())
+            return 1;
+        EDIFNetlist netlist = EDIFTools.readEdifFile(edf);
+        //for each CARRY8, the CARRY8 driving its CI (if any)
+        Map<String, String> prev = new HashMap<>();
+        Set<String> carries = new HashSet<>();
+        for(EDIFHierCellInst c : netlist.getAllLeafDescendants(netlist.getTopHierCellInst()))
+            if(c.getCellType().getName().equals("CARRY8"))
+                carries.add(c.getFullHierarchicalInstName());
+        if(carries.isEmpty())
+            return 1;
+        for(Map.Entry<EDIFHierNet, List<EDIFHierPortInst>> e : netlist.getPhysicalNetPinMap().entrySet())
+        {
+            String driver = null;
+            for(EDIFHierPortInst p : e.getValue())
+                if(p.isOutput() && p.getPortInst().getName().equals("CO[7]") && carries.contains(p.getFullHierarchicalInstName()))
+                    driver = p.getFullHierarchicalInstName();
+            if(driver == null)
+                continue;
+            for(EDIFHierPortInst p : e.getValue())
+                if(p.isInput() && p.getPortInst().getName().equals("CI") && carries.contains(p.getFullHierarchicalInstName()))
+                    prev.put(p.getFullHierarchicalInstName(), driver);
+        }
+        int longest = 1;
+        for(String c : carries)
+        {
+            int n = 1;
+            for(String p = prev.get(c); p != null && n <= carries.size(); p = prev.get(p))
+                n++;
+            longest = Math.max(longest, n);
+        }
+        return longest;
+    }
+
+    /*
+     * Widest shape, in map columns, on this part: library/profiles/<part>.json (entry.Profile, the
+     * smallest maxCols over the boards profiled on the part). A shape relocates only to start columns
+     * with its own column signature, and wide signatures don't repeat (xcu55n: none past 20 columns
+     * in region 0), so a wider shape would sit in one column of every region; a unit that needs more
+     * columns at the library's full height is split instead (the LSQ core: warp
+     * docs/plans/lsq-subunits.md). -Ddynarapid.maxCols=<n> overrides it, 0 means no limit; no
+     * profile, no limit.
+     */
+    public static int maxCols()
+    {
+        Integer set = Integer.getInteger("dynarapid.maxCols");
+        if(set != null)
+            return set > 0 ? set : Integer.MAX_VALUE;
+        java.nio.file.Path p = java.nio.file.Paths.get(LocationParser.DYNARAPID_ROOT, "library", "profiles", GenerateDesign.part + ".json");
+        try
+        {
+            if(java.nio.file.Files.exists(p))
+                return new org.json.JSONObject(java.nio.file.Files.readString(p)).getInt("maxCols");
+        }
+        catch(IOException e)
+        {
+            throw new UncheckedIOException(e);
+        }
+        return Integer.MAX_VALUE;
+    }
+
+    //Columns a pblock spans are compared over this many map columns when ranking start columns: the
+    //widest shape's, so the shapes built at the first columns relocate to the most others
+    static int patternColumns()
+    {
+        int m = maxCols();
+        return m == Integer.MAX_VALUE ? 3 : m;
+    }
 
     /*
      * Start columns for pblock generation, in the order to try them. A shape can only be relocated to
@@ -161,10 +250,11 @@ public class PblockGenerator
         ArrayList<MapElement> row = MapElement.map.get(i);
         Map<Integer, String> key = new HashMap<>();
         Map<String, Integer> count = new HashMap<>();
+        int width = patternColumns();
         for(int j : cols)
         {
             StringBuilder k = new StringBuilder();
-            for(int c = 0; c < PATTERN_COLUMNS; c++)
+            for(int c = 0; c < width; c++)
             {
                 MapElement e = (j + c < row.size()) ? row.get(j + c) : null;
                 k.append(e == null ? "-" : e.leftElementRootname + "/" + e.rightElementRootname).append('|');
@@ -235,7 +325,8 @@ public class PblockGenerator
     public boolean incrementRows(int i, int j)
     {
         int minCol = findMinCol(i, j);
-        int rows = 0;
+        //rows grow by incFactor before the first attempt: start just below the carry chain's height
+        int rows = Math.max(0, minRows - component.incFactor);
         int maxRows = ResourceElement.endi - ResourceElement.starti;
         int cols = MapElement.map.get(i).size() - j; //maximum number of columns available from the given starting site. All pblocks MUST BE SMALLER than cols
                                                         //ie. The cols is 1 more that what is permissible
@@ -338,10 +429,27 @@ public class PblockGenerator
             return maxCol;
         }
 
+        if(currCol > maxCols())
+        {
+            System.out.println("Pblock of " + rows + " rows needs " + currCol + " columns, more than the " + maxCols()
+                    + " this part allows (library/profiles). Going to next row");
+            if(rows + component.incFactor > ResourceElement.endi - ResourceElement.starti)
+                System.out.println("ERROR: " + component.dcpName + " needs more than " + maxCols() + " columns at the library's full height on "
+                        + GenerateDesign.part + ": too wide to relocate; split it into narrower units");
+            return maxCol;
+        }
+
         int stage = (shorten) ? 1 : 0;
 
         while(currCol < maxCol)
         {
+            //growth after a routing failure stops at the part's width limit: more rows instead
+            if(currCol > maxCols())
+            {
+                System.out.println("Pblock of " + rows + " rows would grow to " + currCol + " columns, more than the " + maxCols()
+                        + " this part allows. Going to next row");
+                return maxCol;
+            }
             System.out.println("Trying to generate pblock with rows: " + rows + " columns: " + currCol);
 
             resourceElement = ResourceElement.getPblock(i, j, i + rows - 1, j + currCol - 1);
@@ -351,6 +459,14 @@ public class PblockGenerator
             {
                 System.out.println("Pblock with columns: " + currCol + " already exists as pblock: " + s);
                 return currCol;
+            }
+
+            String size = rows + "x" + currCol;
+            if(unroutedSizes.contains(size))
+            {
+                System.out.println("Pblock of " + size + " failed routing at another start column. Skipping it");
+                currCol += Math.max(1, (int) Math.ceil(currCol * GROWTH));
+                continue;
             }
 
             Pblock pblock = new Pblock(component, i, j, rows, currCol, stage, remove, licence);
@@ -373,6 +489,7 @@ public class PblockGenerator
                 return maxCol;
 
             //Routing problems
+            unroutedSizes.add(size);
             currCol += Math.max(1, (int) Math.ceil(currCol * GROWTH));
         }
 

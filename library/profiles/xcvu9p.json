@@ -1,0 +1,8 @@
+{
+  "boards": {"bcu1525": {
+    "profile": "/home/user/warp/shell/boards/bcu1525/profile.json",
+    "k": 4,
+    "maxCols": 5
+  }},
+  "maxCols": 5
+}

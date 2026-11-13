@@ -1,0 +1,8 @@
+{
+  "boards": {"varium": {
+    "profile": "/home/user/warp/shell/boards/varium/profile.json",
+    "k": 4,
+    "maxCols": 5
+  }},
+  "maxCols": 5
+}
