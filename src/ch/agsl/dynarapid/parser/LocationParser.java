@@ -173,24 +173,39 @@ public class LocationParser {
         new File(vivadoRun).mkdirs();
     }
 
-    // Sub-units (the pieces an LSQ is assembled from, warp docs/plans/lsq-subunits.md) live in a
-    // folder of their own, in the library and in vhdlFiles; every other unit sits at the top
-    public static final String SUBUNIT_FOLDER = "lsq";
-    private static final java.util.regex.Pattern SUBUNIT = java.util.regex.Pattern.compile("^lsq_(core|ptq|qtp|ga)_.*");
+    // Sub-units live in a folder of their own per family, in the library and in vhdlFiles; every
+    // other unit sits at the top:
+    //   lsq/      the pieces an LSQ is assembled from (warp docs/plans/lsq-subunits.md)
+    //   wrapper/  the region wrapper's units (warp flow/rtl/wrapper, docs/plans/o0-finish.md), in
+    //             Verilog: vhdlFiles/wrapper/<name>.v
+    public static final String[] SUBUNIT_FOLDERS = {"lsq", "wrapper"};
+    private static final java.util.regex.Pattern[] SUBUNIT = {
+        java.util.regex.Pattern.compile("^lsq_(core|ptq|qtp|ga)_.*"),
+        java.util.regex.Pattern.compile("^wr_[a-z].*")};
+
+    // The sub-unit folder of a unit's file (<name>, <name>.data, ...), or null for an ordinary unit
+    public static String subunitFolder(String name) {
+        for (int k = 0; k < SUBUNIT.length; k++)
+            if (SUBUNIT[k].matcher(name).matches())
+                return SUBUNIT_FOLDERS[k];
+        return null;
+    }
 
     public static boolean isSubunit(String name) {
-        return SUBUNIT.matcher(name).matches();
+        return subunitFolder(name) != null;
     }
 
     // A unit's file or folder in the library: <name>, <name>.data, ...
     public static Path libraryPath(String file) {
         Path lib = getPlacedRoutedDCPsPath();
-        return isSubunit(file) ? lib.resolve(SUBUNIT_FOLDER).resolve(file) : lib.resolve(file);
+        String folder = subunitFolder(file);
+        return folder != null ? lib.resolve(folder).resolve(file) : lib.resolve(file);
     }
 
-    // A unit's file in vhdlFiles: <name>.vhd, <name>.ip.tcl
+    // A unit's file in vhdlFiles: <name>.vhd, <name>.v, <name>.ip.tcl
     public static String vhdlPath(String file) {
-        return vhdlFiles + (isSubunit(file) ? SUBUNIT_FOLDER + File.separator : "") + file;
+        String folder = subunitFolder(file);
+        return vhdlFiles + (folder != null ? folder + File.separator : "") + file;
     }
 
     public static synchronized Path getPlacedRoutedDCPsPath() {

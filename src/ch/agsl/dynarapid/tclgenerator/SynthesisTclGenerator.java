@@ -107,13 +107,21 @@ public class SynthesisTclGenerator {
                 tclFileWriter.write("source " + ipTcl.getPath() + "\n");
             }
 
-            tclFileWriter.write("read_vhdl -vhdl2008 " + srcVHDLFilesLoc + "arithmetic_units.vhd\n");
-            tclFileWriter.write("read_vhdl -vhdl2008 " + srcVHDLFilesLoc + "elastic_components.vhd\n");
-            tclFileWriter.write("read_vhdl -vhdl2008 " + srcVHDLFilesLoc + "MemCont.vhd\n");
-            tclFileWriter.write("read_vhdl -vhdl2008 " + srcVHDLFilesLoc + "delay_buffer.vhd\n");
-            tclFileWriter.write("read_vhdl -vhdl2008 " + srcVHDLFilesLoc + "mul_wrapper.vhd\n");
-            tclFileWriter.write("read_vhdl -vhdl2008 " + srcVHDLFilesLoc + "multipliers.vhd\n");
-            tclFileWriter.write("read_vhdl -vhdl2008 " + LocationParser.vhdlPath(dcpName + ".vhd") + "\n");
+            //A unit in Verilog (the region wrapper's units: vhdlFiles/wrapper/<name>.v, one
+            //self-contained file) needs none of Dynamatic's VHDL
+            File verilog = new File(LocationParser.vhdlPath(dcpName + ".v"));
+            if(verilog.exists())
+                tclFileWriter.write("read_verilog " + verilog.getPath() + "\n");
+            else
+            {
+                tclFileWriter.write("read_vhdl -vhdl2008 " + srcVHDLFilesLoc + "arithmetic_units.vhd\n");
+                tclFileWriter.write("read_vhdl -vhdl2008 " + srcVHDLFilesLoc + "elastic_components.vhd\n");
+                tclFileWriter.write("read_vhdl -vhdl2008 " + srcVHDLFilesLoc + "MemCont.vhd\n");
+                tclFileWriter.write("read_vhdl -vhdl2008 " + srcVHDLFilesLoc + "delay_buffer.vhd\n");
+                tclFileWriter.write("read_vhdl -vhdl2008 " + srcVHDLFilesLoc + "mul_wrapper.vhd\n");
+                tclFileWriter.write("read_vhdl -vhdl2008 " + srcVHDLFilesLoc + "multipliers.vhd\n");
+                tclFileWriter.write("read_vhdl -vhdl2008 " + LocationParser.vhdlPath(dcpName + ".vhd") + "\n");
+            }
 
             //Getting the syntesis line
             tclFileWriter.write(nodeTclLine + "\n");

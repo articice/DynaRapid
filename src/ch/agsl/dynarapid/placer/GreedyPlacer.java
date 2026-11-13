@@ -323,7 +323,11 @@ public class GreedyPlacer implements Placer {
         }
 
         for(int i = 0; i < nodeList.size(); i++)
-            nodeQ.add(nodes.get(nodeList.get(i)));
+            if(!nodes.get(nodeList.get(i)).wrapper)
+                nodeQ.add(nodes.get(nodeList.get(i)));
+        //the region wrapper's units after the circuit, pulled toward what they connect to
+        if(ch.agsl.dynarapid.wrapper.WrapperAssembler.any())
+            nodeQ.addAll(ch.agsl.dynarapid.wrapper.WrapperAssembler.order());
 
         if(nodeQ.size() != nodes.size())
         {
@@ -465,6 +469,8 @@ public class GreedyPlacer implements Placer {
      */
     public int[] getPreferredCenterCoordinates(Node node)
     {
+        if(node.wrapper)
+            return ch.agsl.dynarapid.wrapper.WrapperAssembler.preferredCenter(node, placing, centeri, centerj);
         int count = 1;
         int center[] = new int[2];
         center[0] = centeri;
@@ -713,8 +719,11 @@ public class GreedyPlacer implements Placer {
         }
     }
 
+    Map<String, Node> placing; //the nodes being placed, for the wrapper units' preferred centers
+
     public Map<String, Node> placer(Map<String, Node> nodes)
     {
+        placing = nodes;
         if((centeri < topRow) || (centeri > bottomRow) || (centerj < leftCol) || (centerj > rightCol))
         {
             System.out.println("Design center of: I = " + centeri + " J = " + centerj + ". is not within the constrained region of the FPGA fabric. Exiting design placement");

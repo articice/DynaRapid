@@ -78,7 +78,7 @@ public class PinExposedTclGenerator {
             tclFileWriter.write("add_cells_to_pblock pblock_1 [get_cells [list " + obj.returnPblock().pblockName + "_cell" + "]] -clear_locs\n"); //Assigning the pblock_1 for the given module
             tclFileWriter.write("set_property CONTAIN_ROUTING 1 [get_pblocks pblock_1]\n");
 
-            //Place design. LSQ sub-units without physical synthesis: in this design the module's ports
+            //Place design. Sub-units (LSQ, region wrapper) without physical synthesis: in this design the module's ports
             //are looped through the exposure flops, and PSIP's equivalent driver rewiring moved an LSQ
             //core's loads onto those flops, which the post-route script then removes (547 cells lost,
             //no longer its RTL). Units with handshake ports only are built as before.

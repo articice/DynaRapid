@@ -141,6 +141,17 @@ public class GraphGenerator {
         }
 
         System.out.println("Completed parsing the dot file. Number of nodes are: " + nodes.size());
+
+        //the region wrapper's units (wrapper/WrapperAssembler), looked up in the library like any unit
+        if (ch.agsl.dynarapid.wrapper.WrapperAssembler.enabled()) {
+            try {
+                ch.agsl.dynarapid.wrapper.WrapperAssembler.addNodes(nodes);
+            } catch (Exception e) {
+                e.printStackTrace();
+                System.out.println("ERROR: Could not read the region wrapper: " + e.getMessage());
+                return null;
+            }
+        }
         if (!TimeProfiler.endTimeElement("Parsing Dot File"))
             return null;
 

@@ -336,8 +336,8 @@ public class SynthesisGenerator {
 
     public static boolean checkIfVHDLPresent(String dcpName)
     {
-        File file = new File(LocationParser.vhdlPath(dcpName + ".vhd"));
-        return file.exists();
+        return new File(LocationParser.vhdlPath(dcpName + ".vhd")).exists()
+            || new File(LocationParser.vhdlPath(dcpName + ".v")).exists();
     }
     
     //This generates the synthesis using the generic method (under developement)

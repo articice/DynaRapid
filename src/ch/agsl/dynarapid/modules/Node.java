@@ -98,6 +98,8 @@ public class Node implements Serializable
     public String dcpName;
     //An LSQ (handshake.lsq): assembled from library sub-units (lsq/), not looked up as a unit
     public boolean lsq = false;
+    //A unit of the region wrapper (wrapper/WrapperAssembler): placed after the circuit, stitched by it
+    public boolean wrapper = false;
     public Component component;
 
     //For the graph-placer

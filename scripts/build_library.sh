@@ -31,10 +31,18 @@ LIBDIR=$ROOT/library/placedRoutedDCPs/$PART-0.1.1
 mkdir -p "$BUILD/state" "$BUILD/logs"
 cp "$VARIANTS" "$BUILD/variants.txt"
 
-# Sub-units (the pieces an LSQ is assembled from: lsq_core_, lsq_ga_, lsq_ptq_, lsq_qtp_) live in
-# lsq/ of the library and of vhdlFiles; their VHDL is written on demand by lsq_subunits.py
+# Sub-units live in a folder of their own, in the library and in vhdlFiles (LocationParser):
+#   lsq/      the pieces an LSQ is assembled from (lsq_core_, lsq_ga_, lsq_ptq_, lsq_qtp_); their
+#             VHDL is written on demand by lsq_subunits.py
+#   wrapper/  the region wrapper's units (wr_*), Verilog written by warp's flow/wrapper_units.py
+#             (build_kernel.sh writes the ones a kernel needs)
 is_subunit() { [[ $1 =~ ^lsq_(core|ptq|qtp|ga)_ ]]; }
-libdir() { if is_subunit "$1"; then echo "$LIBDIR/lsq"; else echo "$LIBDIR"; fi; }
+is_wrapper_unit() { [[ $1 =~ ^wr_[a-z] ]]; }
+libdir() {
+    if is_subunit "$1"; then echo "$LIBDIR/lsq"
+    elif is_wrapper_unit "$1"; then echo "$LIBDIR/wrapper"
+    else echo "$LIBDIR"; fi
+}
 
 log() { echo "$(date '+%F %T') $*" | tee -a "$BUILD/build.log"; }
 
@@ -89,6 +97,19 @@ build_component() { # <worker id> <pass> <name>
             log "w$wid $pass $name FAILED writing its VHDL (see $logf)"; return 1
         fi
     fi
+    if is_wrapper_unit "$name"; then
+        if [ ! -e "$ROOT/library/vhdlFiles/wrapper/$name.v" ]; then
+            log "w$wid $pass $name FAILED: no library/vhdlFiles/wrapper/$name.v (warp flow/wrapper_units.py emit)"; return 1
+        fi
+        # Built before from other RTL (the library keeps the source of a built unit): synthesize
+        # again, and drop every file made from the old netlist (its utilization, report, Tcl and
+        # RapidWright metadata are otherwise reused) and its old shapes
+        if ! cmp -s "$ROOT/library/vhdlFiles/wrapper/$name.v" "$lib/$name.v"; then
+            rm -f "$ROOT/library/vhdlSynthDCPs/$PART/$name".{util,report,report.stderr,tcl} \
+                "$ROOT/library/vhdlSynthDCPs/$PART/${name}"_synth* "$lib/$name".{data,bin.data,v}
+            rm -rf "$lib/$name"
+        fi
+    fi
     if [ ! -e "$ROOT/library/vhdlSynthDCPs/$PART/${name}_synth.dcp" ] && [ ! -e "$ROOT/library/genericSynthDCPs/$PART/${name}_synth.dcp" ]; then
         java_run "$wdir" "$logf" GenerateSynthesis -m "$name" -vhdl
         if [ ! -e "$ROOT/library/vhdlSynthDCPs/$PART/${name}_synth.dcp" ]; then
@@ -112,6 +133,8 @@ build_component() { # <worker id> <pass> <name>
         log "w$wid $pass $name FAILED database (see $logf)"; return 1
     fi
 
+    # a wrapper unit's source, for the check that it is still current (warp flow/build_kernel.sh)
+    is_wrapper_unit "$name" && cp "$ROOT/library/vhdlFiles/wrapper/$name.v" "$lib/$name.v"
     cleanup_component "$name" "$wdir"
     gzip -f "$logf"
     log "w$wid $pass $name done: $shapes shapes in $(( ($(date +%s) - t0) / 60 )) min, library $(du -sh "$LIBDIR" | cut -f1), disk free $(df -h --output=avail "$ROOT" | tail -1 | tr -d ' ')"

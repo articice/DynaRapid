@@ -26,12 +26,16 @@ public class GenerateDatabase {
         ArrayList<String> moduleNames = new ArrayList<>();
         File dir = LocationParser.getPlacedRoutedDCPsPath().toFile();
         ArrayList<File> files = new ArrayList<>(Arrays.asList(dir.listFiles()));
-        File subunits = new File(dir, LocationParser.SUBUNIT_FOLDER);
-        if (subunits.isDirectory())
-            files.addAll(Arrays.asList(subunits.listFiles()));
+        ArrayList<File> folders = new ArrayList<>();
+        for (String f : LocationParser.SUBUNIT_FOLDERS) {
+            File subunits = new File(dir, f);
+            folders.add(subunits);
+            if (subunits.isDirectory())
+                files.addAll(Arrays.asList(subunits.listFiles()));
+        }
 
         for (File file : files) {
-            if (!file.isDirectory() || (file.listFiles().length == 0) || file.equals(subunits)) {
+            if (!file.isDirectory() || (file.listFiles().length == 0) || folders.contains(file)) {
                 continue;
             }
 

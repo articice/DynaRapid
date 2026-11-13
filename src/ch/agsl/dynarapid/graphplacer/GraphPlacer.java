@@ -136,6 +136,11 @@ public class GraphPlacer {
         if(!TimeProfiler.addAndStartTimeElement("Module Placement", "Graph Stitching"))
             return false;
 
+        //A region wrapper (wrapper/WrapperAssembler) makes the design the whole region: its clock is
+        //the region's clk port, without a buffer (the shell's clock routing drives it)
+        if(ch.agsl.dynarapid.wrapper.WrapperAssembler.any())
+            noClock = true;
+
         //create a rst net and clk net
         EDIFNet clkNet = null;
         EDIFNet rstNet = null;
@@ -208,8 +213,22 @@ public class GraphPlacer {
         for (Map.Entry<String,Node> entry : nodes.entrySet()) 
             if(entry.getValue().lsq)
                 LsqAssembler.of(entry.getValue()).stitch();
-            else
+            else if(!entry.getValue().wrapper)
                 entry.getValue().stitchPeripherals();
+        if(ch.agsl.dynarapid.wrapper.WrapperAssembler.any())
+        {
+            try
+            {
+                design.getNetlist().resetParentNetMap();
+                ch.agsl.dynarapid.wrapper.WrapperAssembler.stitch(design);
+            }
+            catch (Exception e)
+            {
+                e.printStackTrace();
+                System.out.println("ERROR: Could not stitch the region wrapper: " + e.getMessage());
+                return false;
+            }
+        }
         
         //Adding extras
         design.getNetlist().resetParentNetMap();
