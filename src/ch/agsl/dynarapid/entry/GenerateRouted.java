@@ -45,7 +45,7 @@ public class GenerateRouted {
     //     }
 
     //     boolean softPreserve = true;
-    //     design = PartialRouter.routeDesignPartialNonTimingDriven(design, null, softPreserve);
+    //     design = ch.agsl.dynarapid.router.SafePartialRouter.routeDesignPartial(design, null, softPreserve, false);
     //     design.writeCheckpoint(finalLocation);
     //     return true;
     // }
@@ -58,7 +58,7 @@ public class GenerateRouted {
         EDIFTools.uniqueifyNetlist(design);
         boolean softPreserve = true;
         com.xilinx.rapidwright.edif.EDIFNetlist unrouted = design.getNetlist();
-        design = PartialRouter.routeDesignPartialNonTimingDriven(design, null, softPreserve);
+        design = ch.agsl.dynarapid.router.SafePartialRouter.routeDesignPartial(design, null, softPreserve, false);
         EncryptedCores.add(design.getNetlist(), unrouted);
         EncryptedCores.writeCheckpoint(design, finalLocation.toString());
         return true;
@@ -81,7 +81,7 @@ public class GenerateRouted {
     //         }
     //     }
 
-    //     design = RWRoute.routeDesignFullNonTimingDriven(design);
+    //     design = ch.agsl.dynarapid.router.SafeRWRoute.routeDesignFullNonTimingDriven(design);
     //     design.writeCheckpoint(finalLocation);
     //     return true;
     // }
@@ -94,7 +94,7 @@ public class GenerateRouted {
         design.getNetlist().resetParentNetMap();
         DesignTools.makePhysNetNamesConsistent(design);
         com.xilinx.rapidwright.edif.EDIFNetlist unrouted = design.getNetlist();
-        design = RWRoute.routeDesignFullNonTimingDriven(design);
+        design = ch.agsl.dynarapid.router.SafeRWRoute.routeDesignFullNonTimingDriven(design);
         EncryptedCores.add(design.getNetlist(), unrouted);
         EncryptedCores.writeCheckpoint(design, finalLocation.toString());
         return true;
@@ -145,9 +145,8 @@ public class GenerateRouted {
         }
         System.out.println("Signal nets: " + pins.size() + " unrouted pins (" + lsqPins + " on LSQ nets), routed first");
         boolean timing = !"false".equals(System.getProperty("dynarapid.lsqTiming"));
-        design = timing ? PartialRouter.routeDesignPartialTimingDriven(design, pins, false)
-                        : PartialRouter.routeDesignPartialNonTimingDriven(design, pins, false);
-        design = PartialRouter.routeDesignPartialNonTimingDriven(design, null, false);
+        design = ch.agsl.dynarapid.router.SafePartialRouter.routeDesignPartial(design, pins, false, timing);
+        design = ch.agsl.dynarapid.router.SafePartialRouter.routeDesignPartial(design, null, false, false);
         DesignTools.updatePinsIsRouted(design);
         int left = PartialRouter.getUnroutedPins(design).size();
         System.out.println("Unrouted pins left: " + left);
