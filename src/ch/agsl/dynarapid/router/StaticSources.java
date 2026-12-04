@@ -16,7 +16,7 @@ public final class StaticSources
 {
     private StaticSources() {}
 
-    //a LUT output whose LUT pair holds a cell (logic or route-thru)
+    //a LUT output whose LUT pair holds a cell (logic or route-thru), or in a site the region may not use
     public static boolean occupiedLutOutput(Design design, Node node)
     {
         String w = node.getWireName();
@@ -28,6 +28,11 @@ public final class StaticSources
         String pin = w.substring(at + "_SITE_0_".length());
         if (!pin.matches("[A-H](_O|MUX)"))
             return false;
+        //a LUT in a site outside the region's placement list (the shell's slice next to the region's
+        //routing): not the region's to use (netecho -On1 2026-11-16: GND from INT_X70Y183
+        //LOGIC_OUTS_E0, Vivado HDPostRouteDRC-04)
+        if (ch.agsl.dynarapid.Holes.outsidePlacement(node.getTile()))
+            return true;
         SiteInst si = design.getSiteInstFromSite(node.getTile().getSites()[0]);
         if (si == null)
             return false;

@@ -358,6 +358,13 @@ public class Node implements Serializable
 
     //This just tells if the node can be placed given the shape and the site
     //This does not actually place the node
+    //A taken cell blocks a shape at (i, j) from its top-left anchor; a cell nothing may be placed in
+    //(Holes.HOLE) blocks only the shape's own cells, not its padding (routing room)
+    static boolean blocks(Node n, int i, int j, Shape shape)
+    {
+        return n != null && (n != ch.agsl.dynarapid.Holes.HOLE || (i >= 0 && i < shape.currRow && j >= 0 && j < shape.currCol));
+    }
+
     public boolean canPlace(Node[][] fabric, Shape shape, String topLeftAnchorLoc)
     {
         if(!shape.validTopLeftAnchorLocations.contains(topLeftAnchorLoc))
@@ -377,7 +384,7 @@ public class Node implements Serializable
             {
                 try
                 {
-                    if(fabric[starti + i][startj + j] != null)
+                    if(blocks(fabric[starti + i][startj + j], i, j, shape))
                         return false;
                 }
 
@@ -422,7 +429,7 @@ public class Node implements Serializable
             {
                 try
                 {
-                    if(fabric[starti + i][startj + j] != null)
+                    if(blocks(fabric[starti + i][startj + j], i, j, shape))
                         return false;
                 }
 
@@ -453,7 +460,8 @@ public class Node implements Serializable
             {
                 try
                 {
-                    fabric[starti + i][startj + j] = this;
+                    if(fabric[starti + i][startj + j] != ch.agsl.dynarapid.Holes.HOLE)
+                        fabric[starti + i][startj + j] = this;
                 }
 
                 catch (Exception e)

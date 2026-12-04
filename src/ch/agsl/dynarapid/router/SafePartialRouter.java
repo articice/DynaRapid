@@ -7,6 +7,11 @@ import com.xilinx.rapidwright.device.Node;
 import com.xilinx.rapidwright.rwroute.NodeStatus;
 import com.xilinx.rapidwright.rwroute.PartialRouter;
 import com.xilinx.rapidwright.rwroute.RWRouteConfig;
+import com.xilinx.rapidwright.rwroute.RouteNodeGraph;
+import com.xilinx.rapidwright.timing.delayestimator.DelayEstimatorBase;
+import com.xilinx.rapidwright.timing.delayestimator.InterconnectInfo;
+
+import ch.agsl.dynarapid.Holes;
 
 import java.util.Collection;
 
@@ -23,8 +28,71 @@ public class SafePartialRouter extends PartialRouter
     {
         if (net.isStaticNet() && StaticSources.occupiedLutOutput(getDesign(), node))
             return NodeStatus.UNAVAILABLE;
+        if (Holes.shell(node))
+            return NodeStatus.UNAVAILABLE;
+        //static nets are routed outside the route graph (its isExcludedTile below doesn't apply):
+        //the same tiles refused here (netloop -On1 2026-11-16: GND down to INT_X57Y59, a row under
+        //region 0, and back up; Vivado DRC HDPostRouteDRC-04)
+        if (net.isStaticNet() && Holes.any() && Holes.noRouting(node.getTile()))
+            return NodeStatus.UNAVAILABLE;
         return super.getGlobalRoutingNodeStatus(net, node);
     }
+
+    //No new routing outside the region (see Holes)
+    @Override
+    protected RouteNodeGraph createRouteNodeGraph()
+    {
+        if (!Holes.any())
+            return super.createRouteNodeGraph();
+        if (config.isTimingDriven())
+        {
+            DelayEstimatorBase estimator = new DelayEstimatorBase(design.getDevice(), new InterconnectInfo(), config.isUseUTurnNodes(), 0);
+            return new RouteNodeGraphPartialTimingDriven(rnodesTimer, design, config, estimator)
+            {
+                @Override
+                protected boolean isExcludedTile(Node child)
+                {
+                    return Holes.noRouting(child.getTile()) || super.isExcludedTile(child);
+                }
+                @Override
+                protected boolean isExcluded(Node parent, Node child)
+                {
+                    //a preserved route stays as it is (a library shape's own routing)
+                    if (Holes.shell(child) && !isPartOfExistingRoute(parent, child))
+                        return true;
+                    return super.isExcluded(parent, child);
+                }
+            };
+        }
+        return new RouteNodeGraphPartial(rnodesTimer, design, config)
+        {
+            @Override
+            protected boolean isExcludedTile(Node child)
+            {
+                return Holes.noRouting(child.getTile()) || super.isExcludedTile(child);
+            }
+            @Override
+            protected boolean isExcluded(Node parent, Node child)
+            {
+                //a preserved route stays as it is (a library shape's own routing)
+                if (Holes.shell(child) && !isPartOfExistingRoute(parent, child))
+                    return true;
+                return super.isExcluded(parent, child);
+            }
+        };
+    }
+
+    /*
+     * RapidWright 2023.2.2 ties a LUT input that should be GND to VCC instead, with the LUT's INIT
+     * inverted, but leaves the logical netlist tying it to GND. Vivado keeps that as long as it
+     * doesn't touch the LUT; route_design -nets re-assigns the pins of every LUT a net it routes
+     * reaches, and then routes GND to the pin as well (histogram 2026-11-15: GND and VCC both on
+     * SLICE_X88Y169/C2, 418 constant nets in CONFLICTS). Kept on (without it histogram had 1964 GND
+     * LUT inputs to route, from constant unit ports, and 38 walled in); modules/StaticRoutes
+     * .invertedLutInputs moves the logical pins to VCC after routing, so the netlist matches.
+     * -Ddynarapid.invertGndToVcc=false: off.
+     */
+    public static final boolean INVERT_GND = !"false".equals(System.getProperty("dynarapid.invertGndToVcc"));
 
     //PartialRouter.routeDesignPartialNonTimingDriven / routeDesignPartialTimingDriven
     public static Design routeDesignPartial(Design design, Collection<SitePinInst> pinsToRoute, boolean softPreserve, boolean timing)

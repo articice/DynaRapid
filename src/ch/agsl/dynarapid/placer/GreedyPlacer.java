@@ -138,7 +138,8 @@ public class GreedyPlacer implements Placer {
         int rows = MapElement.map.size();
         int cols = MapElement.map.get(0).size();
         fabric = new Node [rows][cols];
-        
+        Holes.block(fabric, device); //clock regions in the window but outside the region's pblock
+
         String siteName = GenerateDesign.defaultCenterSite();
 
         centerSite = device.getSite(siteName);

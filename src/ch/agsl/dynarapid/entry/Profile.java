@@ -25,9 +25,11 @@ import org.json.*;
  *   java ... ch.agsl.dynarapid.entry.Profile -part xcu55n -board varium -floorplan floorplan.xdc -o profile.json
  *
  * Per region (pblock_r<N>, its CLOCKREGION ranges, -add and -remove):
- * - window: the largest rectangle of whole clock regions inside the region, as map rows (top,
- *   bottom; rows count down from the top) and columns (left, right), GenerateDesign's window;
- * - center: a slice near the window's middle, GenerateDesign's -center;
+ * - window: the bounding rectangle of the region's clock regions, as map rows (top, bottom; rows
+ *   count down from the top) and columns (left, right), GenerateDesign's window;
+ * - holes: the window's clock regions that are not the region's (DynaRapid's -Ddynarapid.holes:
+ *   nothing placed or routed there); none when the region is a rectangle;
+ * - center: a slice near the window's middle, outside the holes, GenerateDesign's -center;
  * - spans: for a shape w map columns wide, how many start columns in the window share the most
  *   common w-column signature (the column types over all the window's rows). A placed shape
  *   relocates only to columns with its own signature, so this is how many columns it can choose
@@ -96,13 +98,17 @@ public class Profile {
         JSONObject regionsOut = new JSONObject();
         int boardMaxCols = Integer.MAX_VALUE;
         for (Map.Entry<Integer, Set<String>> re : regions.entrySet()) {
-            int[] rect = largestRectangle(re.getValue());
+            int[] rect = boundingRectangle(re.getValue());
             if (rect == null)
                 throw new IllegalStateException("region " + re.getKey() + ": no clock regions");
             Set<String> inRect = new HashSet<>();
+            List<String> holes = new ArrayList<>();
             for (int x = rect[0]; x <= rect[2]; x++)
-                for (int y = rect[1]; y <= rect[3]; y++)
+                for (int y = rect[1]; y <= rect[3]; y++) {
                     inRect.add("X" + x + "Y" + y);
+                    if (!re.getValue().contains("X" + x + "Y" + y))
+                        holes.add("X" + x + "Y" + y);
+                }
             int top = rows, bottom = -1, left = cols, right = -1;
             for (int i = 0; i < rows; i++)
                 for (int j = 0; j < cols; j++)
@@ -119,7 +125,8 @@ public class Profile {
             r.put("clockRegions", new JSONArray(re.getValue()));
             r.put("windowClockRegions", "X" + rect[0] + "Y" + rect[1] + ":X" + rect[2] + "Y" + rect[3]);
             r.put("window", new JSONArray(new int[] {top, bottom, left, right}));
-            r.put("center", center(map, device, (top + bottom) / 2, (left + right) / 2, top, bottom, left, right));
+            r.put("holes", new JSONArray(holes));
+            r.put("center", center(map, device, cr, new HashSet<>(holes), (top + bottom) / 2, (left + right) / 2, top, bottom, left, right));
 
             //Column signatures over the window's rows
             String[] sig = new String[right - left + 1];
@@ -154,7 +161,7 @@ public class Profile {
             regionsOut.put(Integer.toString(re.getKey()), r);
             boardMaxCols = Math.min(boardMaxCols, maxCols);
             System.out.println("region " + re.getKey() + ": " + re.getValue().size() + " clock regions, window " + r.get("windowClockRegions")
-                    + " = rows " + top + ".." + bottom + ", columns " + left + ".." + right + ", center " + r.get("center")
+                    + " = rows " + top + ".." + bottom + ", columns " + left + ".." + right + (holes.isEmpty() ? "" : ", holes " + holes) + ", center " + r.get("center")
                     + "; shapes up to " + maxCols + " columns have " + k + "+ start columns (" + starts + ")");
         }
         profile.put("regions", regionsOut);
@@ -186,43 +193,26 @@ public class Profile {
         return null;
     }
 
-    //{x0, y0, x1, y1} of the largest rectangle of clock regions all in the set (ties: the widest, more
-    //start columns for narrow shapes; then lowest y, then x)
-    static int[] largestRectangle(Set<String> crs) {
-        int mx = 0, my = 0;
+    //{x0, y0, x1, y1}: the bounding rectangle of the clock regions
+    static int[] boundingRectangle(Set<String> crs) {
+        if (crs.isEmpty())
+            return null;
+        int[] r = {Integer.MAX_VALUE, Integer.MAX_VALUE, -1, -1};
         Pattern p = Pattern.compile("X(\\d+)Y(\\d+)");
         for (String c : crs) {
             Matcher m = p.matcher(c);
             m.matches();
-            mx = Math.max(mx, Integer.parseInt(m.group(1)));
-            my = Math.max(my, Integer.parseInt(m.group(2)));
+            int x = Integer.parseInt(m.group(1)), y = Integer.parseInt(m.group(2));
+            r[0] = Math.min(r[0], x);
+            r[1] = Math.min(r[1], y);
+            r[2] = Math.max(r[2], x);
+            r[3] = Math.max(r[3], y);
         }
-        int[] best = null;
-        int area = 0;
-        for (int y0 = 0; y0 <= my; y0++)
-            for (int x0 = 0; x0 <= mx; x0++)
-                for (int y1 = y0; y1 <= my; y1++)
-                    for (int x1 = x0; x1 <= mx; x1++) {
-                        int a = (x1 - x0 + 1) * (y1 - y0 + 1);
-                        boolean wider = a == area && best != null && x1 - x0 > best[2] - best[0];
-                        if ((a < area || (a == area && !wider)) || !all(crs, x0, y0, x1, y1))
-                            continue;
-                        area = a;
-                        best = new int[] {x0, y0, x1, y1};
-                    }
-        return best;
+        return r;
     }
 
-    static boolean all(Set<String> crs, int x0, int y0, int x1, int y1) {
-        for (int x = x0; x <= x1; x++)
-            for (int y = y0; y <= y1; y++)
-                if (!crs.contains("X" + x + "Y" + y))
-                    return false;
-        return true;
-    }
-
-    //The slice nearest map cell (i, j) inside the window
-    static String center(List<ArrayList<MapElement>> map, Device device, int i, int j, int top, int bottom, int left, int right) {
+    //The slice nearest map cell (i, j) inside the window, outside its holes
+    static String center(List<ArrayList<MapElement>> map, Device device, String[][] cr, Set<String> holes, int i, int j, int top, int bottom, int left, int right) {
         for (int d = 0; d < map.size() + map.get(0).size(); d++)
             for (int di = -d; di <= d; di++)
                 for (int dj : new int[] {-(d - Math.abs(di)), d - Math.abs(di)}) {
@@ -230,7 +220,7 @@ public class Profile {
                     if (a < top || a > bottom || b < left || b > right)
                         continue;
                     MapElement e = map.get(a).get(b);
-                    if (e == null)
+                    if (e == null || holes.contains(cr[a][b]))
                         continue;
                     for (String t : new String[] {e.leftElementName, e.rightElementName})
                         if (t != null && t.startsWith("CLE")) {
