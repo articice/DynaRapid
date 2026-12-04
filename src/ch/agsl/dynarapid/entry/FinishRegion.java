@@ -36,6 +36,9 @@ import java.util.*;
  *
  *   FinishRegion <base.dcp> <dr.dcp> <rp cell> <out.dcp>
  *     -Dfinish.crs=X0Y2:X6Y3,...   without a footprint: the region pblock's clock regions
+ *     -Dfinish.placement=<file>    the tiles the region may place in (hd_visual/pblock_<r>_Placement_AllTiles.tcl,
+ *                                  the shell build's abstract_r<n>_placement.tcl): where a free LUT may become a
+ *                                  ground source (step 5); without it, any slice in the routing footprint
  *     -Dfinish.footprint=<file>    the region's routing footprint: Vivado's
  *                                  hd_visual/pblock_<r>_Routing_AllTiles.tcl, which write_abstract_shell
  *                                  writes (or a list, one tile per line). Routing stays on its tiles.
@@ -76,6 +79,7 @@ public class FinishRegion
     static final Map<Net, Node> ppNode = new HashMap<>();
     //sites with PROHIBIT (-Dfinish.prohibited=<file>, one name per line, from Vivado per shell build)
     static final Set<String> prohibited = new HashSet<>();
+    static final Set<String> placeable = new HashSet<>();
 
     static boolean inCrs(Tile t)
     {
@@ -151,6 +155,16 @@ public class FinishRegion
             if (footprint.isEmpty())
                 throw new IllegalArgumentException("no tiles in footprint " + ff);
             System.out.println("FINISH footprint " + footprint.size() + " tiles");
+        }
+        String plf = System.getProperty("finish.placement");
+        if (plf != null)
+        {
+            for (String l : Files.readAllLines(Paths.get(plf)))
+                for (String w : l.trim().split("\\s+"))
+                    if (w.matches("[A-Z0-9_]+_X\\d+Y\\d+"))
+                        placeable.add(w);
+            if (placeable.isEmpty())
+                throw new IllegalArgumentException("no tiles in placement list " + plf);
         }
         String ppf = System.getProperty("finish.pplocs");
         if (ppf != null)
@@ -374,7 +388,7 @@ public class FinishRegion
                     Net w = si.getNetFromSiteWire(bp.getSiteWireName());
                     if (w != null && w != parent && !w.isStaticNet())
                     {
-                        if (folded < 8)
+                        if (folded < 8 || !w.getPins().isEmpty() || !w.getPIPs().isEmpty())
                             System.out.println("FINISH fold " + w.getName() + " (" + w.getPins().size() + " pins, " + w.getPIPs().size() + " PIPs) into " + parent.getName() + " at " + si.getSiteName() + "/" + bp);
                         foldedInto.merge(parent.getName(), 1, Integer::sum);
                         fold(base, w, parent);
@@ -424,6 +438,7 @@ public class FinishRegion
             for (Map.Entry<Net, String> e : boundary.entrySet())
                 if (e.getValue().equals(System.getProperty("finish.debugPort")))
                     System.out.println("FINISH dbg    after pins: " + e.getKey().getName() + " " + e.getKey().getPins() + " " + e.getKey().getPIPs().size() + " PIPs");
+        probe(base, "merged");
         System.out.printf("FINISH merge %.1f s: %d boundary nets, %d clock PIPs dropped, %d tied outputs%n",
                 (System.currentTimeMillis() - t1) / 1000.0, boundary.size(), clockPips, ties.size());
 
@@ -473,6 +488,7 @@ public class FinishRegion
             staticPins.add(in);
             boundary.put(n, tiePort.get(leaf));
         }
+        probe(base, "ties");
         System.out.printf("FINISH ties %.1f s%n", (System.currentTimeMillis() - t2) / 1000.0);
 
         //3. boundary nets
@@ -495,6 +511,43 @@ public class FinishRegion
         Set<Node> used = owner.keySet();
         int routed = 0, failed = 0, pips = 0, outside = 0, ripped = 0, rerouted = 0, rerouteFailed = 0;
         List<String> failures = new ArrayList<>();
+        Deque<Net> rippedNets = new ArrayDeque<>();
+        //Region nets on the shell's wires: a library shape's own routing can cross the static routes
+        //through the region (netecho 2026-11-14: the group allocators' 12-tile wires over the network
+        //pipes and GLOBAL_DUMMY_ROUTE, 53 nets). They are unrouted, the wires go back to the shell, and
+        //they are routed again below with the nets ripped up for the boundary.
+        {
+            Map<Node, Net> shellOwner = new HashMap<>();
+            for (Net n : base.getNets())
+                if (!n.getName().startsWith(rp + "/") && !n.isStaticNet())
+                    for (PIP p : n.getPIPs())
+                    {
+                        shellOwner.put(p.getStartNode(), n);
+                        shellOwner.put(p.getEndNode(), n);
+                    }
+            shellOwner.remove(null);
+            int conflicting = 0, nodes = 0;
+            for (Net n : base.getNets())
+            {
+                if (!n.getName().startsWith(rp + "/") || n.isStaticNet() || n.isClockNet() || boundary.containsKey(n))
+                    continue;
+                int c = 0;
+                for (PIP p : n.getPIPs())
+                    for (Node x : new Node[] {p.getStartNode(), p.getEndNode()})
+                        if (x != null && shellOwner.containsKey(x))
+                            c++;
+                if (c == 0)
+                    continue;
+                conflicting++;
+                nodes += c;
+                unrouteNet(n, owner);
+                rippedNets.add(n);
+            }
+            for (Map.Entry<Node, Net> e : shellOwner.entrySet())
+                owner.put(e.getKey(), e.getValue());
+            probe(base, "shell wires");
+            System.out.println("FINISH shell wires: " + conflicting + " region nets used " + nodes + " of them, unrouted to be routed again");
+        }
         Set<Net> boundaryNets = boundary.keySet();
         //a boundary net's partition-pin node (the clock has many and is Vivado's)
         for (Map.Entry<Net, String> e : boundary.entrySet())
@@ -511,32 +564,61 @@ public class FinishRegion
         }
         if (ppf != null)
             System.out.println("FINISH partition-pin nodes: " + ppNode.size() + " boundary nets");
-        Deque<Net> rippedNets = new ArrayDeque<>();
         //DynaRapid nets this router couldn't put back: Vivado routes them with the clock (route_design -nets)
-        List<String> leftNets = new ArrayList<>();
+        Set<String> leftNets = new LinkedHashSet<>();
+        //boundary nets with sinks left after the first pass: routed again once the DynaRapid nets it
+        //ripped are back, ripping two wires around their pins (netecho 2026-11-14: k_wdata into the
+        //wrapper's receive unit, walled in by an LSQ's nets)
+        List<Net> retry = new ArrayList<>();
+        List<String> firstFailures = new ArrayList<>();
         for (Map.Entry<Net, String> e : boundary.entrySet())
         {
             Net n = e.getKey();
             if (n.isClockNet() || n.isStaticNet() || n.getName().endsWith("kclk"))
                 continue;
-            int[] r = routeNet(n, owner, rp, boundaryNets, rippedNets, failures);
-            routed += r[0]; failed += r[1]; pips += r[2]; outside += r[3];
-        }
-        //DynaRapid nets ripped up to reach a walled-in boundary pin
-        while (!rippedNets.isEmpty())
-        {
-            Net n = rippedNets.poll();
-            ripped++;
-            //a net that can't be put back may rip up others two wires around its pin (capped)
-            deepRip = true;
-            int before = failures.size();
-            int[] r = routeNet(n, owner, rp, boundaryNets, ripped < 60 ? rippedNets : null, failures);
-            deepRip = false;
+            int[] r = routeNet(n, owner, rp, boundaryNets, rippedNets, firstFailures);
+            routed += r[0]; pips += r[2]; outside += r[3];
             if (r[1] > 0)
-                leftNets.add(n.getName());
-            rerouted += r[0]; rerouteFailed += r[1]; pips += r[2]; outside += r[3];
+                retry.add(n);
         }
+        for (int pass = 0; pass < 2; pass++)
+        {
+            if (pass == 1)
+            {
+                for (Net n : retry)
+                {
+                    deepRip = true;
+                    int[] r = routeNet(n, owner, rp, boundaryNets, rippedNets, failures);
+                    deepRip = false;
+                    routed += r[0]; failed += r[1]; pips += r[2]; outside += r[3];
+                }
+                //boundary nets a retry took a branch from: their cut sinks, by the other ways in
+                if (!boundaryVictims.isEmpty())
+                    System.out.println("FINISH boundary: " + boundaryVictims.size() + " boundary nets gave up a branch to a walled-in sink, routed again");
+                for (Net n : new ArrayList<>(boundaryVictims))
+                {
+                    int[] r = routeNet(n, owner, rp, boundaryNets, rippedNets, failures);
+                    routed += r[0]; failed += r[1]; pips += r[2]; outside += r[3];
+                }
+            }
+            //DynaRapid nets ripped up to reach a walled-in boundary pin
+            while (!rippedNets.isEmpty())
+            {
+                Net n = rippedNets.poll();
+                ripped++;
+                //a net that can't be put back may rip up others two wires around its pin (capped)
+                deepRip = true;
+                int[] r = routeNet(n, owner, rp, boundaryNets, ripped < 60 ? rippedNets : null, failures);
+                deepRip = false;
+                if (r[1] > 0)
+                    leftNets.add(n.getName());
+                rerouted += r[0]; rerouteFailed += r[1]; pips += r[2]; outside += r[3];
+            }
+        }
+        if (!retry.isEmpty())
+            System.out.println("FINISH boundary: " + retry.size() + " nets routed again with deeper rip-up (first pass: " + firstFailures.size() + " failures)");
         failed += rerouteFailed;
+        probe(base, "boundary");
         System.out.printf("FINISH boundary %.1f s: %d sinks routed (%d PIPs, %d outside the allowed tiles), %d failed; %d DynaRapid nets ripped up, %d of their sinks rerouted, %d not%n",
                 (System.currentTimeMillis() - t3) / 1000.0, routed, pips, outside, failed - rerouteFailed, ripped, rerouted, rerouteFailed);
         failures.forEach(f -> System.out.println("FINISH   failed " + f));
@@ -561,16 +643,198 @@ public class FinishRegion
                 owner.put(x, vccNet);
             p.setRouted(true);
         }
+        probe(base, "static");
         System.out.printf("FINISH static %.1f s: %d pins, %d unrouted%n", (System.currentTimeMillis() - t4) / 1000.0, staticPins.size(), left);
+        //-Dfinish.ground=false: leave them to Vivado (comparing shells, 2026-11-15)
+        int gndLeft = Boolean.parseBoolean(System.getProperty("finish.ground", "true")) ? groundPins(base, rp, owner, boundaryNets, leftNets) : 0;
+
+        probe(base, "ground");
+        //6. a region net left for Vivado alone gets overlaps: every wire around its walled-in sinks is
+        //locked by nets Vivado doesn't touch (netecho 2026-11-15: 5 sinks in the wrapper's ring units,
+        //5 node overlaps). The region nets holding the wires two levels up from each sink are unrouted
+        //and listed too, so Vivado routes them together. -Dfinish.vivadoNeighbors=false: off
+        if (!"false".equals(System.getProperty("finish.vivadoNeighbors")))
+        {
+            Set<Net> more = new LinkedHashSet<>();
+            for (Object[] f : failedSinks)
+            {
+                if (!leftNets.contains(((Net) f[0]).getName()))
+                    continue;
+                Set<Node> around = new HashSet<>();
+                for (Node u : ((Node) f[1]).getAllUphillNodes())
+                {
+                    around.add(u);
+                    around.addAll(u.getAllUphillNodes());
+                }
+                for (Node u : around)
+                {
+                    Net o = owner.get(u);
+                    if (o != null && !o.isStaticNet() && !o.isClockNet() && !boundaryNets.contains(o) && o.getName().startsWith(rp + "/")
+                            && !leftNets.contains(o.getName()))
+                        more.add(o);
+                }
+            }
+            for (Net o : more)
+            {
+                unrouteNet(o, owner);
+                leftNets.add(o.getName());
+            }
+            if (!more.isEmpty())
+                System.out.println("FINISH vivado neighbors: " + more.size() + " region nets around " + failedSinks.size() + " unreached sinks unrouted, Vivado routes them with the nets left");
+        }
 
         long t5 = System.currentTimeMillis();
         //with <out>_load.tcl when the shell has encrypted cores (the CMACs): Vivado must open it that way
         ch.agsl.dynarapid.modules.EncryptedCores.writeCheckpoint(base, args[3]);
         Files.write(Paths.get(args[3].replaceAll("\\.dcp$", "") + "_vivado_nets.txt"), leftNets);
+        probe(base, "write");
         System.out.printf("FINISH write %.1f s; total %.1f s; %d region nets left for Vivado%n", (System.currentTimeMillis() - t5) / 1000.0, (System.currentTimeMillis() - t0) / 1000.0, leftNets.size());
         //boundary and constant pins must all be routed here; region-internal leftovers go to Vivado
-        if (failed - rerouteFailed > 0 || left > 0)
+        if (failed - rerouteFailed > 0 || left > 0 || gndLeft > 0)
             System.exit(1);
+    }
+
+    //5. Ground pins DynaRapid's router left. RWRoute looks back from each pin for an unused LUT output
+    //(a LUT that gives 0) and gives up after 10000 wires: among packed units the nearest free LUT is
+    //further (netecho 2026-11-14: 161 pins, CARRY8 X inputs and LUTRAM data inputs inside the units).
+    //Here: A* from the free LUT outputs around the pin, with this router's budget; the LUT output
+    //joins the ground net as its source, as RWRoute makes them. Returns the pins left.
+    static int groundPins(Design d, String rp, Map<Node, Net> owner, Set<Net> boundaryNets, Set<String> leftNets)
+    {
+        long t = System.currentTimeMillis();
+        Net gnd = d.getGndNet();
+        List<Object[]> pins = new ArrayList<>();    //{SiteInst, site pin name, node}
+        for (SiteInst si : d.getSiteInsts())
+        {
+            boolean region = false;
+            for (Cell c : si.getCells())
+                if (c.getName().startsWith(rp + "/")) { region = true; break; }
+            if (!region)
+                continue;
+            Site site = si.getSite();
+            for (Map.Entry<String, Net> e : si.getSiteWireToNetMap().entrySet())
+            {
+                //by type: after the merge a site wire may hold the region design's ground net object
+                if (e.getValue() == null || e.getValue().getType() != NetType.GND)
+                    continue;
+                String w = e.getKey();
+                if (site.getPinIndex(w) < 0 || site.isOutputPin(w))
+                    continue;
+                Node target = site.getConnectedNode(w);
+                if (target == null || owner.get(target) == gnd)
+                    continue;
+                SitePinInst spi = si.getSitePinInst(w);
+                if (spi != null && spi.isRouted())
+                    continue;
+                pins.add(new Object[] {si, w, target});
+            }
+        }
+        if (pins.isEmpty())
+        {
+            System.out.printf("FINISH ground %.1f s: no pins left%n", (System.currentTimeMillis() - t) / 1000.0);
+            return 0;
+        }
+        //free LUT outputs: a slice LUT with no cell on either half and nothing on its output wire
+        List<Object[]> free = new ArrayList<>();    //{Node, tile x, tile y, Site, pin}
+        for (Site site : d.getDevice().getAllSitesOfType(SiteTypeEnum.SLICEL))
+            addFreeLuts(d, site, owner, free);
+        for (Site site : d.getDevice().getAllSitesOfType(SiteTypeEnum.SLICEM))
+            addFreeLuts(d, site, owner, free);
+        int routed = 0, left = 0, ripped = 0;
+        List<String> fails = new ArrayList<>();
+        Set<Node> taken = new HashSet<>();
+        for (Object[] p : pins)
+        {
+            SiteInst si = (SiteInst) p[0];
+            String w = (String) p[1];
+            Node target = (Node) p[2];
+            int tx = target.getTile().getTileXCoordinate(), ty = target.getTile().getTileYCoordinate();
+            Map<Node, Object[]> sources = new HashMap<>();
+            for (Object[] f : free)
+                if (!taken.contains((Node) f[0]) && Math.abs((Integer) f[1] - tx) <= 6 && Math.abs((Integer) f[2] - ty) <= 15)
+                    sources.put((Node) f[0], f);
+            sourceNode = null;
+            List<Node> path = sources.isEmpty() ? null : route(sources.keySet(), target, owner.keySet());
+            //a pin walled in by DynaRapid nets (every input wire taken): those nets are ripped up, the
+            //pin routed, and they are routed again (or left to Vivado)
+            if (path == null && !sources.isEmpty())
+            {
+                Deque<Net> rip = new ArrayDeque<>();
+                lastExpanded = Integer.MAX_VALUE;
+                deepRip = true;
+                boolean any = ripAround(target, Set.of(), gnd, owner, rp, boundaryNets, rip);
+                deepRip = false;
+                if (any)
+                {
+                    ripped += rip.size();
+                    sourceNode = null;
+                    path = route(sources.keySet(), target, owner.keySet());
+                    List<String> ignored = new ArrayList<>();
+                    for (Net o : rip)
+                    {
+                        int[] r = routeNet(o, owner, rp, boundaryNets, null, ignored);
+                        if (r[1] > 0)
+                            leftNets.add(o.getName());
+                    }
+                }
+            }
+            if (path == null)
+            {
+                left++;
+                if (fails.size() < 10)
+                    fails.add(si.getSiteName() + "." + w + " (" + sources.size() + " free LUTs near, " + lastReason + ")");
+                continue;
+            }
+            Object[] src = sources.get(path.get(0));
+            gnd.getPIPs().addAll(pipsOf(path));
+            for (Node x : path)
+                owner.put(x, gnd);
+            taken.add(path.get(0));
+            //the sink's site pin, and the LUT output as a source pin (RWRoute's GlobalSignalRouting)
+            SitePinInst spi = si.getSitePinInst(w);
+            if (spi == null)
+                spi = gnd.createPin(w, si);
+            else if (spi.getNet().getType() != NetType.GND)
+                throw new IllegalStateException(si.getSiteName() + "." + w + " is on " + spi.getNet());
+            spi.setRouted(true);
+            Site ss = (Site) src[3];
+            String sp = (String) src[4];
+            SiteInst ssi = d.getSiteInstFromSite(ss);
+            if (ssi == null)
+            {
+                ssi = new SiteInst(SiteInst.STATIC_SOURCE + "_" + ss.getName(), ss.getSiteTypeEnum());
+                ssi.place(ss);
+            }
+            SitePinInst out = ssi.getSitePinInst(sp);
+            if (out == null)
+                out = gnd.createPin(sp, ssi);
+            out.setRouted(true);
+            routed++;
+        }
+        System.out.printf("FINISH ground %.1f s: %d pins, %d routed from free LUTs (%d DynaRapid nets ripped up for them), %d left%n", (System.currentTimeMillis() - t) / 1000.0, pins.size(), routed, ripped, left);
+        fails.forEach(f -> System.out.println("FINISH   ground failed " + f));
+        return left;
+    }
+
+    static void addFreeLuts(Design d, Site site, Map<Node, Net> owner, List<Object[]> free)
+    {
+        Tile tile = site.getTile();
+        if (placeable.isEmpty() ? !allowed(tile) : !placeable.contains(tile.getName()))
+            return;
+        if (prohibited.contains(site.getName()))
+            return;
+        SiteInst si = d.getSiteInstFromSite(site);
+        for (char l = 'A'; l <= 'H'; l++)
+        {
+            String pin = l + "_O";
+            if (si != null && (si.getCell(l + "6LUT") != null || si.getCell(l + "5LUT") != null
+                    || si.getNetFromSiteWire(pin) != null || si.getNetFromSiteWire(l + "6LUT_O6") != null))
+                continue;
+            Node n = site.getConnectedNode(pin);
+            if (n == null || owner.containsKey(n))
+                continue;
+            free.add(new Object[] {n, tile.getTileXCoordinate(), tile.getTileYCoordinate(), site, pin});
+        }
     }
 
     //a net's site wires, pins and PIPs move to another net (an alias the netlist doesn't report)
@@ -677,6 +941,10 @@ public class FinishRegion
             if (reached.contains(root) || sourceNode == null)
                 continue;
             List<Node> path = route(tree, root, owner.keySet());
+            //a stub root walled in by DynaRapid nets, as a sink can be (netecho 2026-11-14: wrapper_tx
+            //m_data[56], whose stub starts at INT_X72Y61/SS4_W_BEG3 at the region's bottom edge)
+            if (path == null && rip != null && ripAround(root, tree, n, owner, rp, boundaryNets, rip))
+                path = route(tree, root, owner.keySet());
             if (path == null)
             {
                 failed++;
@@ -709,32 +977,23 @@ public class FinishRegion
             if (reached.contains(target))
                 continue;
             List<Node> path = route(tree, target, owner.keySet());
-            if (path == null && rip != null)
+            if (path == null && rip != null && ripAround(target, tree, n, owner, rp, boundaryNets, rip))
+                path = route(tree, target, owner.keySet());
+            //walled in by other boundary nets (the deep pass only)
+            for (Node f : deepRip && path == null ? target.getAllUphillNodes() : List.<Node>of())
             {
-                //free the target's input wires held by DynaRapid's own nets
-                boolean any = false;
-                Set<Node> around = new HashSet<>();
-                for (Node u : target.getAllUphillNodes())
-                {
-                    around.add(u);
-                    if (deepRip)
-                        around.addAll(u.getAllUphillNodes());
-                }
-                for (Node u : around)
-                {
-                    Net o = owner.get(u);
-                    if (o == null || o == n || o.isStaticNet() || o.isClockNet() || boundaryNets.contains(o) || !o.getName().startsWith(rp + "/"))
-                        continue;
-                    unrouteNet(o, owner);
-                    rip.add(o);
-                    any = true;
-                }
-                if (any)
-                    path = route(tree, target, owner.keySet());
+                Net o = owner.get(f);
+                if (o == null || o == n || !boundaryNets.contains(o) || o.isStaticNet() || o.isClockNet() || !cutBranch(o, f, owner))
+                    continue;
+                boundaryVictims.add(o);
+                path = route(tree, target, owner.keySet());
+                if (path != null)
+                    break;
             }
             if (path == null)
             {
                 failed++;
+                failedSinks.add(new Object[] {n, target});
                 if (failures.size() < 25)
                     failures.add(n.getName() + " -> " + sink + " (sink tile " + target.getTile() + (allowed(target.getTile()) ? "" : " NOT ALLOWED")
                              + ", expanded " + lastExpanded + " (" + lastReason + "), free input wires " + target.getAllUphillNodes().stream().filter(u -> !owner.containsKey(u)).count() + ")");
@@ -758,7 +1017,120 @@ public class FinishRegion
         return new int[] {routed, failed, pips, outside};
     }
 
+    //Frees the target's input wires held by DynaRapid's own nets (and, for a walled-in source, the wires
+    //out of the tree): those nets are unrouted and go on rip, to be routed again later. True if any
+    static boolean ripAround(Node target, Set<Node> tree, Net n, Map<Node, Net> owner, String rp, Set<Net> boundaryNets, Deque<Net> rip)
+    {
+        boolean any = false;
+        Set<Node> around = new HashSet<>();
+        for (Node u : target.getAllUphillNodes())
+        {
+            around.add(u);
+            if (deepRip)
+                around.addAll(u.getAllUphillNodes());
+        }
+        //a walled-in source: the wires out of the tree the search could grow from (gcd 2026-11-14:
+        //wr_scalar rd_o[20], 3 expansions, every way out held by DynaRapid nets)
+        if (lastExpanded < 50)
+            for (Node s : tree)
+            {
+                if (!allowed(s.getTile()) && !s.equals(sourceNode))
+                    continue;
+                for (Node d : s.getAllDownhillNodes())
+                {
+                    around.add(d);
+                    if (deepRip)
+                        around.addAll(d.getAllDownhillNodes());
+                }
+            }
+        for (Node u : around)
+        {
+            Net o = owner.get(u);
+            if (o == null || o == n || o.isStaticNet() || o.isClockNet() || boundaryNets.contains(o) || !o.getName().startsWith(rp + "/"))
+                continue;
+            unrouteNet(o, owner);
+            rip.add(o);
+            any = true;
+        }
+        return any;
+    }
+
+    //-Dfinish.probeNet=<name substring>: that net's pins and PIPs after each stage
+    static void probe(Design d, String stage)
+    {
+        String s = System.getProperty("finish.probeNet");
+        if (s == null)
+            return;
+        for (Net n : d.getNets())
+            if (n.getName().contains(s))
+                System.out.println("FINISH probe " + stage + ": " + n.getName() + " " + n.getPins().size() + " pins " + n.getPIPs().size() + " PIPs");
+    }
+
     static boolean deepRip;
+
+    //boundary nets cutBranch took a branch from: their sinks are routed again after the retry pass
+    static final Set<Net> boundaryVictims = new LinkedHashSet<>();
+
+    /*
+     * A boundary sink walled in by other boundary nets (atax -On1 2026-11-15: k_addr bits 12, 13, 14,
+     * 16, 17, 19 routed first took all six INT_NODE_IMUX wires that are the only ways in for bits 5
+     * and 8 in INT_X90Y144; each had other ways in). Removes net o's routing from wire f down (its
+     * sinks there become unrouted) and up while a wire feeds nothing else, stopping at the source,
+     * a partition-pin node or a stub's start. False (nothing changed) for bidirectional PIPs.
+     */
+    static boolean cutBranch(Net o, Node f, Map<Node, Net> owner)
+    {
+        Map<Node, List<PIP>> down = new HashMap<>();
+        Map<Node, PIP> into = new HashMap<>();
+        for (PIP p : o.getPIPs())
+        {
+            if (p.isBidirectional())
+                return false;
+            down.computeIfAbsent(p.getStartNode(), k -> new ArrayList<>()).add(p);
+            into.put(p.getEndNode(), p);
+        }
+        if (!into.containsKey(f))
+            return false;
+        Set<PIP> drop = new HashSet<>();
+        Set<Node> gone = new HashSet<>();
+        Deque<Node> todo = new ArrayDeque<>(List.of(f));
+        while (!todo.isEmpty())
+        {
+            Node x = todo.poll();
+            if (!gone.add(x))
+                continue;
+            for (PIP p : down.getOrDefault(x, List.of()))
+                if (drop.add(p))
+                    todo.add(p.getEndNode());
+        }
+        Node src = o.getSource() == null ? null : o.getSource().getConnectedNode();
+        Node pp = ppNode.get(o);
+        Node x = f;
+        while (true)
+        {
+            PIP p = into.get(x);
+            if (p == null)
+                break;
+            drop.add(p);
+            Node u = p.getStartNode();
+            if (u.equals(src) || u.equals(pp) || !into.containsKey(u)
+                    || down.getOrDefault(u, List.of()).stream().anyMatch(q -> !drop.contains(q)))
+                break;
+            gone.add(u);
+            x = u;
+        }
+        o.getPIPs().removeIf(drop::contains);
+        for (Node g : gone)
+            if (owner.get(g) == o)
+                owner.remove(g);
+        for (SitePinInst s : o.getPins())
+            if (!s.isOutPin() && gone.contains(s.getConnectedNode()))
+                s.setRouted(false);
+        return true;
+    }
+
+    //(net, sink node) of every sink routeNet couldn't reach
+    static final List<Object[]> failedSinks = new ArrayList<>();
 
     //the switches along a path, one per hop; a bidirectional switch used end-to-start is marked reversed
     //(RouterHelper.getPIPsFromNodes lost the last hop into BYPASS pins)
