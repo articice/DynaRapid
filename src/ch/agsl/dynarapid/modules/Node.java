@@ -394,6 +394,18 @@ public class Node implements Serializable
                 }
             }
 
+        return hardSitesFree(fabric, shape, starti, startj);
+    }
+
+    //the shape's block RAM / DSP cells outside its rectangle are free (modules/HardSites)
+    static boolean hardSitesFree(Node[][] fabric, Shape shape, int starti, int startj)
+    {
+        for (int[] c : HardSites.of(shape))
+        {
+            int i = starti + c[0], j = startj + c[1];
+            if (i < 0 || j < 0 || i >= fabric.length || j >= fabric[i].length || fabric[i][j] != null)
+                return false;
+        }
         return true;
     }
 
@@ -438,7 +450,7 @@ public class Node implements Serializable
                     continue;
                 }
             }
-        return true;
+        return hardSitesFree(fabric, shape, starti, startj);
     }
 
     //this updates the fabric of the design with the nodes.
@@ -469,6 +481,12 @@ public class Node implements Serializable
                     continue;
                 }
             }
+        for (int[] c : HardSites.of(shape))
+        {
+            int i = starti + c[0], j = startj + c[1];
+            if (i >= 0 && j >= 0 && i < fabric.length && j < fabric[i].length && fabric[i][j] != ch.agsl.dynarapid.Holes.HOLE)
+                fabric[i][j] = this;
+        }
     }
 
     //This helps update the placement data called from the placement algorithm
