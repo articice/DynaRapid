@@ -104,6 +104,8 @@ public class SafePartialRouter extends PartialRouter
             preprocess(design);
             pinsToRoute = getUnroutedPins(design);
         }
-        return routeDesign(design, new SafePartialRouter(design, new RWRouteConfig(args), pinsToRoute, softPreserve));
+        RWRouteConfig config = new RWRouteConfig(args);
+        config.setInvertGndToVccForLutInputs(INVERT_GND);
+        return routeDesign(design, new SafePartialRouter(design, config, pinsToRoute, softPreserve));
     }
 }

@@ -56,9 +56,14 @@ public class GenerateRouted {
         StringUtils.printIntro("Started partial routing using RWRouter");
         design.flattenDesign();
         EDIFTools.uniqueifyNetlist(design);
+        ch.agsl.dynarapid.modules.StaticRoutes.prune(design);
+        ch.agsl.dynarapid.modules.PreservedOverlaps.fix(design);
         boolean softPreserve = true;
         com.xilinx.rapidwright.edif.EDIFNetlist unrouted = design.getNetlist();
         design = ch.agsl.dynarapid.router.SafePartialRouter.routeDesignPartial(design, null, softPreserve, false);
+        for (int k = 0; k < 3 && ch.agsl.dynarapid.modules.PreservedOverlaps.fix(design, "Overlaps after routing") > 0; k++)
+            design = ch.agsl.dynarapid.router.SafePartialRouter.routeDesignPartial(design, null, softPreserve, false);
+        ch.agsl.dynarapid.modules.StaticRoutes.invertedLutInputs(design);
         EncryptedCores.add(design.getNetlist(), unrouted);
         EncryptedCores.writeCheckpoint(design, finalLocation.toString());
         return true;
@@ -95,6 +100,9 @@ public class GenerateRouted {
         DesignTools.makePhysNetNamesConsistent(design);
         com.xilinx.rapidwright.edif.EDIFNetlist unrouted = design.getNetlist();
         design = ch.agsl.dynarapid.router.SafeRWRoute.routeDesignFullNonTimingDriven(design);
+        //RWRoute (2023.2.2) ties GND LUT inputs to VCC and inverts the LUTs here as well (loop_array
+        //-O1 2026-11-15: the wrapper's constants, BUILD_ID read ffffffff in the netlist)
+        ch.agsl.dynarapid.modules.StaticRoutes.invertedLutInputs(design);
         EncryptedCores.add(design.getNetlist(), unrouted);
         EncryptedCores.writeCheckpoint(design, finalLocation.toString());
         return true;
@@ -108,6 +116,15 @@ public class GenerateRouted {
      * Together, because RWRoute reserves only the sinks of the nets it routes: an LSQ net routed
      * alone bounced through a kernel buffer's input pin (INT BOUNCE node) and the next pass failed.
      */
+    static int unroutedSignalPins(Design design)
+    {
+        int n = 0;
+        for (com.xilinx.rapidwright.design.SitePinInst p : PartialRouter.getUnroutedPins(design))
+            if (p.getNet() != null && !p.getNet().isClockNet() && !p.getNet().isStaticNet())
+                n++;
+        return n;
+    }
+
     public static boolean routeDesignWithLsqs(Design design, Path finalLocation)
     {
         StringUtils.printIntro("Routing a design with LSQs: signal nets first");
@@ -127,6 +144,9 @@ public class GenerateRouted {
             System.out.println("LSQ: pre-route checkpoint " + dump);
         }
         com.xilinx.rapidwright.edif.EDIFNetlist unrouted = design.getNetlist();
+        //kept library constant routes whose source LUT another unit now uses (modules/StaticRoutes)
+        ch.agsl.dynarapid.modules.StaticRoutes.prune(design);
+        ch.agsl.dynarapid.modules.PreservedOverlaps.fix(design);
         //placed modules don't mark their pins routed (PartialRouter would rip up their routes), and
         //stitched nets have no site pins yet
         DesignTools.createMissingSitePinInsts(design);
@@ -145,8 +165,40 @@ public class GenerateRouted {
         }
         System.out.println("Signal nets: " + pins.size() + " unrouted pins (" + lsqPins + " on LSQ nets), routed first");
         boolean timing = !"false".equals(System.getProperty("dynarapid.lsqTiming"));
+        //-Ddynarapid.staticFirst=true: GND/VCC in the same pass as the signal nets, which RWRoute
+        //routes first (and knowing every signal sink). Placed modules arrive without their static
+        //routing (RapidWright 2023.2's Module keeps the pins, not the PIPs); routed after the signal
+        //nets, a unit's constant pins can be walled in (netecho 2026-11-15: 161 GND pins). A
+        //separate static pass before them took signal sinks' wires (RWRoute reserves only the sinks
+        //of the nets it routes)
+        if (Boolean.getBoolean("dynarapid.staticFirst"))
+        {
+            int st = 0;
+            for (com.xilinx.rapidwright.design.SitePinInst p : PartialRouter.getUnroutedPins(design))
+                if (p.getNet() != null && p.getNet().isStaticNet())
+                {
+                    pins.add(p);
+                    st++;
+                }
+            System.out.println("Static nets in the same pass: " + st + " unrouted pins");
+        }
         design = ch.agsl.dynarapid.router.SafePartialRouter.routeDesignPartial(design, pins, false, timing);
-        design = ch.agsl.dynarapid.router.SafePartialRouter.routeDesignPartial(design, null, false, false);
+        //overlaps the signal pass left (iteration limit): the net with fewer PIPs ripped up and routed
+        //with the rest below, soft-preserving (atax -On1 2026-11-15: the shared wire was the ripped
+        //net's only free way in; a neighbour has to move, which RWRoute does only with soft preserve)
+        boolean repair = ch.agsl.dynarapid.modules.PreservedOverlaps.fix(design, "Overlaps after routing") > 0;
+        design = ch.agsl.dynarapid.router.SafePartialRouter.routeDesignPartial(design, null, repair, false);
+        for (int k = 0; k < 3; k++)
+        {
+            DesignTools.updatePinsIsRouted(design);
+            int over = ch.agsl.dynarapid.modules.PreservedOverlaps.fix(design, "Overlaps after routing");
+            int open = unroutedSignalPins(design);
+            if (over == 0 && open == 0)
+                break;
+            System.out.println("Repair pass " + (k + 1) + " (soft preserve): " + over + " nets ripped up, " + open + " signal pins unrouted");
+            design = ch.agsl.dynarapid.router.SafePartialRouter.routeDesignPartial(design, null, true, false);
+        }
+        ch.agsl.dynarapid.modules.StaticRoutes.invertedLutInputs(design);
         DesignTools.updatePinsIsRouted(design);
         int left = PartialRouter.getUnroutedPins(design).size();
         System.out.println("Unrouted pins left: " + left);

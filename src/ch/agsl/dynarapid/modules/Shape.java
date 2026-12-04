@@ -149,7 +149,7 @@ public class Shape implements Serializable
         Path dcpLoc = dcpPath.resolve(pblockName + "_placedRouted.dcp");
         String metaLoc = dcpPath.resolve(pblockName + "_placedRouted_0_metadata.txt").toString();
 
-        module = new Module(Design.readCheckpoint(dcpLoc), metaLoc);
+        module = StaticRoutes.module(Design.readCheckpoint(dcpLoc), metaLoc);
         design.getNetlist().migrateCellAndSubCells(module.getNetlist().getTopCell(), true);
         EncryptedCores.add(design.getNetlist(), module.getNetlist());
         System.out.println("Created module for " + pblockName);
@@ -174,7 +174,7 @@ public class Shape implements Serializable
         Path dcpLoc = dcpPath.resolve(pblockName + "_placedRouted.dcp");
         String metaLoc = dcpPath.resolve(pblockName + "_placedRouted_0_metadata.txt").toString();
 
-        return new Module(Design.readCheckpoint(dcpLoc), metaLoc);
+        return StaticRoutes.module(Design.readCheckpoint(dcpLoc), metaLoc);
     }
 
     //This adds a module to the shape

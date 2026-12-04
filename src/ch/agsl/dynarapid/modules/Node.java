@@ -577,6 +577,7 @@ public class Node implements Serializable
             System.out.println("ERROR: Could not place node in anchor site");
             return false;
         }
+        StaticRoutes.apply(design, module, moduleInst);
 
         clkNet.createPortInst(DesignPorts.CLK, moduleInst.getCellInst());
         rstNet.createPortInst(DesignPorts.RST, moduleInst.getCellInst());
