@@ -38,6 +38,11 @@ public class LsqAssembler {
     public static final int GAP = Integer.getInteger("dynarapid.lsqGap", 1);
     //Order in which sub-units are packed around the core: the widest nets to the core first
     static final String[] ORDER = {"ldd", "std", "stb", "lda", "sta", "ga"};
+
+    //A sub-unit's role: its tag without the index of a sliced dispatcher (std0, std1, ... -> std)
+    static String role(String tag) {
+        return Arrays.asList(ORDER).contains(tag.replaceFirst("\\d+$", "")) ? tag.replaceFirst("\\d+$", "") : tag;
+    }
     //Core places tried for the template, nearest the design center first
     static final int TEMPLATE_TRIES = 64;
 
@@ -55,6 +60,11 @@ public class LsqAssembler {
     final Map<String, Shape> shapes = new LinkedHashMap<>();
     final Map<String, int[]> escapes = new LinkedHashMap<>();
     final Map<String, int[]> offsets = new LinkedHashMap<>(); //role -> {row, col} from the composite's top-left
+    //Joint placement (the default; -Ddynarapid.lsqPack=stack: one composite per LSQ, stacked): every
+    //LSQ's sub-units go straight into the window, each LSQ around its hub, any of a sub-unit's shapes
+    public static final boolean JOINT = !"stack".equals(System.getProperty("dynarapid.lsqPack", "joint"));
+    final Map<String, List<Shape>> allShapes = new LinkedHashMap<>();
+    final Map<String, String> absolute = new LinkedHashMap<>(); //joint: role -> top-left place
     final Map<String, Node> sub = new LinkedHashMap<>();
     final List<String> inChannels = new ArrayList<>(), outChannels = new ArrayList<>();
     final List<HwMlirParser.Port> plain = new ArrayList<>();
@@ -136,6 +146,12 @@ public class LsqAssembler {
                 throw new IllegalStateException("LSQ " + lsq.name + ": no -D" + DIR_PROPERTY + " with its sub-unit split");
             HwMlirParser.ExternModule m = HwMlirParser.lsqs.get(lsq.name);
             LsqRequirement req = LsqRequirement.read(Paths.get(dir, m.symbol + ".req.json"));
+            //lsq = "wide": the core as sub-units, when the library has them (scripts/lsq_slice.sh)
+            if (req.mode.equals("wide")) {
+                Path sj = Paths.get(LocationParser.vhdlSynthDCPs, req.subunits.get("core") + ".slices.json");
+                if (Files.exists(sj))
+                    req.expandCore(sj);
+            }
             LsqAssembler a = new LsqAssembler(lsq, req, m);
             Component c = a.plan(device);
             assemblies.put(lsq.name, a);
@@ -161,14 +177,33 @@ public class LsqAssembler {
             shapes.put(e.getKey(), best);
             escapes.put(e.getKey(), escape(best));
             valid.put(e.getKey(), best.validTopLeftAnchorLocations);
+            allShapes.put(e.getKey(), c.shapeList);
         }
 
-        //The template: every sub-unit at its nearest valid place around the core, at a core place
-        //near the design center
-        Shape core = shapes.get("core");
+        //Joint placement: the placer places the sub-units themselves (placeJoint); the composite
+        //only stands for the LSQ until then
+        if (JOINT) {
+            Shape hubShape = shapes.get(req.hub);
+            int clel = 0, clem = 0, dsp = 0, bram = 0;
+            for (Component c : comps.values()) {
+                clel += c.dcp.clel;
+                clem += c.dcp.clem;
+                dsp += c.dcp.dsp;
+                bram += c.dcp.bram;
+            }
+            Component composite = new Component(lsq.dcpName, clel, clem, dsp, bram, 1);
+            composite.shapeList.add(new Shape(composite, 0, 0, hubShape.currRow, hubShape.currCol, lsq.dcpName + "_joint", 0.0, 0, 0,
+                    hubShape.side, hubShape.siteIndex, hubShape.rwAnchorSiteName, hubShape.rwAnchorTileName, new HashSet<>()));
+            System.out.println("LSQ " + lsq.name + " (" + req.key + "): " + req.subunits.size() + " sub-units, placed one by one (joint)");
+            return composite;
+        }
+
+        //The template: every sub-unit at its nearest valid place around the core (the hub: the core,
+        //or the store sub-unit of a core in sub-units), at a core place near the design center
+        Shape core = shapes.get(req.hub);
         int[] center = centerCoordinates(device);
         List<int[]> corePlaces = new ArrayList<>();
-        for (String l : valid.get("core"))
+        for (String l : valid.get(req.hub))
             corePlaces.add(parseLoc(l));
         corePlaces.sort(Comparator.<int[]>comparingInt(p -> Math.abs(p[0] + core.currRow / 2 - center[0]) + Math.abs(p[1] + core.currCol / 2 - center[1]))
                 .thenComparingInt(p -> p[0]).thenComparingInt(p -> p[1]));
@@ -192,10 +227,10 @@ public class LsqAssembler {
             offsets.put(e.getKey(), new int[] {e.getValue().i - i0, e.getValue().j - j0});
 
         //The composite is valid wherever every sub-unit's shape is, at its offset
-        int[] co = offsets.get("core");
+        int[] co = offsets.get(req.hub);
         HashSet<String> compositeValid = new HashSet<>();
         Map<String, Site> sites = new HashMap<>();
-        for (String l : valid.get("core")) {
+        for (String l : valid.get(req.hub)) {
             int[] p = parseLoc(l);
             int ti = p[0] - co[0], tj = p[1] - co[1];
             boolean ok = true;
@@ -275,18 +310,37 @@ public class LsqAssembler {
     //others' (escape); null if one doesn't fit
     Map<String, Rect> packAround(int[] p, Map<String, Set<String>> valid) {
         Map<String, Rect> placed = new LinkedHashMap<>();
-        Shape core = shapes.get("core");
+        String hub = req.hub;
+        Shape core = shapes.get(hub);
         Rect coreRect = new Rect(p[0], p[1], core.currRow, core.currCol);
-        placed.put("core", coreRect);
+        placed.put(hub, coreRect);
         Map<String, Rect> routes = new LinkedHashMap<>();
-        routes.put("core", coreRect.grown(escapes.get("core")));
+        routes.put(hub, coreRect.grown(escapes.get(hub)));
         //A wide core's column pattern matches at one place only, so the composite moves up and down
         //but not sideways: every sub-unit (with its routes) must sit inside the window's columns, and
         //the composite is kept short, so that several LSQs stack in one column of the window
-        //(netecho: three in region 0). Then distance to the core.
-        int r0 = routes.get("core").i, r1 = r0 + routes.get("core").rows;
+        //(netecho: three in region 0). Then distance to the core. The band is as tall as the tallest
+        //sub-unit (with its routes), centered on the hub: a core in sub-units has a short hub (the
+        //store sub-unit, 13 rows) and 28-row load sub-units, which would otherwise stick out.
+        int r0 = routes.get(hub).i, r1 = r0 + routes.get(hub).rows;
+        int tallest = 0;
+        for (Map.Entry<String, Shape> e : shapes.entrySet())
+            tallest = Math.max(tallest, new Rect(0, 0, e.getValue().currRow, e.getValue().currCol).grown(escapes.get(e.getKey())).rows);
+        if (tallest > r1 - r0) {
+            r0 -= (tallest - (r1 - r0)) / 2;
+            r1 = r0 + tallest;
+        }
         int left = window != null ? window[2] : Integer.MIN_VALUE, right = window != null ? window[3] : Integer.MAX_VALUE;
-        for (String tag : ORDER) {
+        //the core's other sub-units first (their nets are the widest), then the dispatchers
+        List<String> order = new ArrayList<>();
+        for (String tag : shapes.keySet())
+            if (!tag.equals(hub) && !Arrays.asList(ORDER).contains(role(tag)))
+                order.add(tag);
+        for (String r : ORDER)
+            for (String tag : shapes.keySet())
+                if (role(tag).equals(r))
+                    order.add(tag);
+        for (String tag : order) {
             Shape s = shapes.get(tag);
             if (s == null)
                 continue;
@@ -324,14 +378,155 @@ public class LsqAssembler {
         return placed;
     }
 
+    // ---- joint placement ----
+
+    //Every LSQ's sub-units placed straight into the window [top, bottom] x [left, right], before the
+    //kernel: the LSQs largest first, each with its hub at the free place nearest the design center
+    //(ci, cj), then its other sub-units (core sub-units first, then the dispatchers) each at the
+    //free place nearest the hub, then nearest the LSQ's others, over all its library shapes. A
+    //sub-unit's routes (escape) stay GAP clear of the others' and of placed nodes. The fabric gets
+    //each sub-unit's routed rectangle as the LSQ node's, so kernel units can sit between them; the
+    //LSQ node gets its bounding box as placement data (the kernel's preferred centers use it).
+    public static boolean placeJoint(List<Node> lsqs, Node[][] fabric, int top, int bottom, int left, int right, int ci, int cj) {
+        List<LsqAssembler> order = new ArrayList<>();
+        for (Node n : lsqs)
+            order.add(of(n));
+        order.sort(Comparator.comparingInt((LsqAssembler a) -> -a.cells()).thenComparing(a -> a.lsq.name));
+        List<Rect> taken = new ArrayList<>();
+        for (LsqAssembler a : order)
+            if (!a.placeJointOne(fabric, taken, top, bottom, left, right, ci, cj))
+                return false;
+        return true;
+    }
+
+    int cells() {
+        int n = 0;
+        for (Shape s : shapes.values())
+            n += s.currRow * s.currCol;
+        return n;
+    }
+
+    //r, a sub-unit's cells, and g, r with its route escapes: g clear of the other LSQs' and taken
+    //cells. Cells nothing may be placed in (Holes.HOLE) are fine in the escapes: they are routing
+    //room, and the region's routing reaches past its placement tiles
+    static boolean free(Rect r, Rect g, List<Rect> taken, Node[][] fabric) {
+        for (Rect t : taken)
+            if (g.overlaps(t, GAP))
+                return false;
+        for (int i = Math.max(0, g.i); i < Math.min(fabric.length, g.i + g.rows); i++)
+            for (int j = Math.max(0, g.j); j < Math.min(fabric[i].length, g.j + g.cols); j++) {
+                Node n = fabric[i][j];
+                boolean cell = i >= r.i && i < r.i + r.rows && j >= r.j && j < r.j + r.cols;
+                if (n != null && (cell || n != ch.agsl.dynarapid.Holes.HOLE))
+                    return false;
+            }
+        return true;
+    }
+
+    boolean placeJointOne(Node[][] fabric, List<Rect> taken, int top, int bottom, int left, int right, int ci, int cj) {
+        List<String> tags = new ArrayList<>();
+        tags.add(req.hub);
+        for (String tag : allShapes.keySet())
+            if (!tag.equals(req.hub) && !Arrays.asList(ORDER).contains(role(tag)))
+                tags.add(tag);
+        for (String r : ORDER)
+            for (String tag : allShapes.keySet())
+                if (role(tag).equals(r))
+                    tags.add(tag);
+        Map<String, Rect> mine = new LinkedHashMap<>();
+        Rect hub = null;
+        for (String tag : tags) {
+            Rect best = null, bestG = null;
+            Shape bestS = null;
+            String bestL = null;
+            long bestScore = Long.MAX_VALUE;
+            for (Shape s : allShapes.get(tag)) {
+                int[] e = escape(s);
+                for (String l : s.validTopLeftAnchorLocations) {
+                    int[] q = parseLoc(l);
+                    if (q[0] < top || q[0] + s.currRow - 1 > bottom || q[1] < left || q[1] + s.currCol - 1 > right)
+                        continue;
+                    Rect r = new Rect(q[0], q[1], s.currRow, s.currCol);
+                    long score;
+                    if (hub == null)
+                        score = Math.abs(q[0] + s.currRow / 2 - ci) + Math.abs(q[1] + s.currCol / 2 - cj);
+                    else {
+                        long sum = 0;
+                        for (Rect m : mine.values())
+                            sum += r.distance(m);
+                        score = 10L * mine.size() * r.distance(hub) + sum;    //nearest the hub, then the others
+                    }
+                    if (score >= bestScore)
+                        continue;
+                    Rect g = r.grown(e);
+                    if (!free(r, g, taken, fabric))
+                        continue;
+                    best = r;
+                    bestG = g;
+                    bestS = s;
+                    bestL = l;
+                    bestScore = score;
+                }
+            }
+            if (best == null) {
+                System.out.println("ERROR: LSQ " + lsq.name + ": no free place in the window for " + tag + " (" + req.subunits.get(tag)
+                        + ") after " + mine.keySet());
+                return false;
+            }
+            mine.put(tag, best);
+            taken.add(bestG);
+            shapes.put(tag, bestS);
+            escapes.put(tag, escape(bestS));
+            absolute.put(tag, bestL);
+            if (hub == null)
+                hub = best;
+            for (int i = Math.max(0, bestG.i); i < Math.min(fabric.length, bestG.i + bestG.rows); i++)
+                for (int j = Math.max(0, bestG.j); j < Math.min(fabric[i].length, bestG.j + bestG.cols); j++)
+                    if (fabric[i][j] == null)
+                        fabric[i][j] = lsq;
+        }
+
+        int i0 = Integer.MAX_VALUE, j0 = Integer.MAX_VALUE, i1 = Integer.MIN_VALUE, j1 = Integer.MIN_VALUE;
+        for (Rect r : mine.values()) {
+            i0 = Math.min(i0, r.i);
+            j0 = Math.min(j0, r.j);
+            i1 = Math.max(i1, r.i + r.rows);
+            j1 = Math.max(j1, r.j + r.cols);
+        }
+        Shape hubShape = shapes.get(req.hub);
+        String tl = loc(i0, j0);
+        HashSet<String> one = new HashSet<>(List.of(tl));
+        Shape bb = new Shape(lsq.component, i0, j0, i1 - i0, j1 - j0, lsq.dcpName + "_joint", 0.0, 0, 0,
+                hubShape.side, hubShape.siteIndex, hubShape.rwAnchorSiteName, hubShape.rwAnchorTileName, one);
+        bb.validSiteMap = new HashMap<>();
+        bb.validSiteMap.put(tl, hubShape.validSiteMap.get(absolute.get(req.hub)));
+        lsq.updatePadding(0, 0, 0, 0);
+        lsq.updatePlacementData(bb, tl);
+        long span = 0;
+        for (Rect a : mine.values())
+            for (Rect b : mine.values())
+                span = Math.max(span, a.distance(b));
+        System.out.println("LSQ " + lsq.name + " placed (joint): " + mine.size() + " sub-units in " + (i1 - i0) + " x " + (j1 - j0)
+                + " map cells at " + tl + ", hub " + req.hub + " at " + absolute.get(req.hub) + ", widest gap " + span);
+        for (Map.Entry<String, Rect> e : mine.entrySet())
+            System.out.println("  " + e.getKey() + " " + shapes.get(e.getKey()).pblockName + " at " + absolute.get(e.getKey()));
+        return true;
+    }
+
     // ---- expansion into sub-unit nodes ----
 
     //The sub-unit nodes of every placed LSQ, at their offsets in its composite
     public static List<Node> expand() {
         List<Node> out = new ArrayList<>();
         for (LsqAssembler a : assemblies.values()) {
-            int[] tl = parseLoc(a.lsq.topLeftAnchorLoc);
-            for (Map.Entry<String, int[]> e : a.offsets.entrySet()) {
+            int[] tl = a.absolute.isEmpty() ? parseLoc(a.lsq.topLeftAnchorLoc) : new int[] {0, 0};
+            Map<String, int[]> at = new LinkedHashMap<>(a.offsets);
+            if (!a.absolute.isEmpty()) {
+                at.clear();
+                for (Map.Entry<String, String> e : a.absolute.entrySet())
+                    at.put(e.getKey(), parseLoc(e.getValue()));
+            }
+            for (Map.Entry<String, int[]> e : at.entrySet()) {
                 String tag = e.getKey();
                 String l = loc(tl[0] + e.getValue()[0], tl[1] + e.getValue()[1]);
                 Shape s = a.shapes.get(tag);
@@ -372,25 +567,46 @@ public class LsqAssembler {
             top.createPort(width > 1 ? name + "[" + (width - 1) + ":0]" : name, dir, width);
     }
 
+    /*
+     * Bit `bit` of a sub-unit port to bit `topBit` of a top-level port (-1: single-bit), both by
+     * their names. ModuleInst.connect takes EDIF member indices (member 0 of a [w-1:0] bus is bit
+     * w-1) and names the net after the member: right only between two buses of one width (the exact
+     * core's), reversed once a core slice's port is a single bit (histogram -On1 2026-11-15: the
+     * memory side, io_loadData / rreq_addr / wreq_addr / wreq_data, mirrored). A top-level port
+     * has no physical side.
+     */
+    static void connectTop(ModuleInst si, String port, int bit, String topName, int topBit) {
+        EDIFCell top = si.getCellInst().getParentCell();
+        EDIFPort tp = top.getPort(topName);
+        String netName = topBit == -1 ? topName : tp.getBusName() + "[" + topBit + "]";
+        EDIFNet net = top.getNet(netName);
+        if (net == null)
+            net = top.createNet(netName);
+        if (net.getPortInsts().stream().noneMatch(EDIFPortInst::isTopLevelPort))
+            net.createPortInst(tp, topBit == -1 ? -1 : tp.getPortIndexFromNameIndex(topBit));
+        EDIFPort sp = si.getCellInst().getPort(port);
+        net.createPortInst(port, bit == -1 ? -1 : sp.getPortIndexFromNameIndex(bit), si.getCellInst());
+    }
+
     //Drives the sinks of an LSQ input port from bit `outBit` of a kernel unit's output port (or a
     //constant, or a top-level port bit when outInst is null)
     void driveSinks(String lsqPort, int i, ModuleInst outInst, String outPort, int outBit, Boolean constant, String topName, int topBit) {
-        for (LsqRequirement.End e : req.sinks(lsqPort)) {
+        for (LsqRequirement.End e : req.sinks(lsqPort, i)) {
             ModuleInst si = inst(e.block);
-            int b = bit(si, e.port, i);
+            int b = bit(si, e.port, e.at(i));
             if (constant != null)
                 Input.tieToStatic(si, e.port, b, constant);
             else if (outInst != null)
                 Input.connectBit(outInst, outPort, outBit, si, e.port, b);
             else
-                si.connect(e.port, b, null, topName, topBit);
+                connectTop(si, e.port, b, topName, topBit);
         }
     }
 
     //Connects the driver of an LSQ output port to bit `inBit` of a kernel unit's input port (or to
     //a top-level port bit when inInst is null)
     void fromDriver(String lsqPort, int i, ModuleInst inInst, String inPort, int inBit, String topName, int topBit) {
-        LsqRequirement.Net n = req.driver(lsqPort);
+        LsqRequirement.Net n = req.driver(lsqPort, i);
         if (n == null)
             throw new IllegalStateException("LSQ " + lsq.name + ": nothing drives " + lsqPort);
         if (n.constant != null) {
@@ -401,11 +617,11 @@ public class LsqAssembler {
             return;
         }
         ModuleInst di = inst(n.from.block);
-        int b = bit(di, n.from.port, i);
+        int b = bit(di, n.from.port, n.from.at(i));
         if (inInst != null)
             Input.connectBit(di, n.from.port, b, inInst, inPort, inBit);
         else
-            di.connect(n.from.port, b, null, topName, topBit);
+            connectTop(di, n.from.port, b, topName, topBit);
     }
 
     //Index of bit i of a kernel unit's output in its port, as Input.stitchToOutput computes it
@@ -430,9 +646,20 @@ public class LsqAssembler {
                 if (e.isLsq())
                     continue;
                 ModuleInst si = inst(e.block);
-                for (int i = 0; i < w; i++)
-                    Input.connectBit(di, n.from.port, bit(di, n.from.port, i), si, e.port, bit(si, e.port, i));
+                if (n.from.bit == LsqRequirement.End.WHOLE && e.bit == LsqRequirement.End.WHOLE)
+                    for (int i = 0; i < w; i++)
+                        Input.connectBit(di, n.from.port, bit(di, n.from.port, i), si, e.port, bit(si, e.port, i));
+                else
+                    Input.connectBit(di, n.from.port, bit(di, n.from.port, n.from.at(0)), si, e.port, bit(si, e.port, e.at(0)));
             }
+        }
+        //lsq = "wide": padding ports' inputs low; address inputs wider inside than the kernel's: the
+        //extra bits low (the kernel drives the rest below)
+        for (LsqRequirement.PortInfo p : req.ports.values()) {
+            if (!p.dir.equals("in"))
+                continue;
+            for (int i = p.absent ? 0 : p.width; i < p.inner; i++)
+                driveSinks(p.name, i, null, null, -1, false, null, -1);
         }
 
         for (int k = 0; k < lsq.inputs.size(); k++) {
@@ -519,9 +746,9 @@ public class LsqAssembler {
         }
         a.fromDriver(h + "_valid", 0, ki, ModulePorts.ValidIn + in.index, -1, null, -1);
         if (in.nReadyArray != null)
-            for (LsqRequirement.End e : a.req.sinks(h + "_ready")) {
+            for (LsqRequirement.End e : a.req.sinks(h + "_ready", 0)) {
                 ModuleInst si = a.inst(e.block);
-                Input.connectBit(ki, ModulePorts.ReadyOut + in.index, -1, si, e.port, bit(si, e.port, 0));
+                Input.connectBit(ki, ModulePorts.ReadyOut + in.index, -1, si, e.port, bit(si, e.port, e.at(0)));
             }
     }
 

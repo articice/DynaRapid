@@ -259,7 +259,10 @@ public class HwMlirParser {
 
             String description = inst.name + " @" + m.symbol + " (" + m.unitName + " {" + m.parameters + "})";
             Node node = new Node(inst.name, m.unitName, m.variantName, inWidths, outWidths, description);
-            node.lsq = m.unitName.equals("handshake.lsq");
+            //lsq = "monolithic" (warp flow/rust/DESIGN.md §4, -Ddynarapid.lsqMonolithic=true): the whole
+            //LSQ is one library unit, named by the hash of its configuration (variantName), placed
+            //and stitched like any other unit; otherwise it is assembled from sub-units
+            node.lsq = m.unitName.equals("handshake.lsq") && !Boolean.getBoolean("dynarapid.lsqMonolithic");
             if (node.lsq)
                 lsqs.put(inst.name, m);
             inst.node = node;
@@ -476,7 +479,7 @@ public class HwMlirParser {
         mapPort(kernelPort, node + "_" + ready + index);
     }
 
-    //Library units the kernel needs (LSQs aren't units: they're built from sub-units)
+    //Library units the kernel needs (LSQs aren't units: they're built from sub-units, unless monolithic)
     static List<String> variantNames(Map<String, Node> nodes) {
         List<String> names = new ArrayList<>();
         for (Node n : nodes.values())

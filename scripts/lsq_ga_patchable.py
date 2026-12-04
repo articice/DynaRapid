@@ -26,15 +26,19 @@ LIBRARY = ('library IEEE;\nuse IEEE.std_logic_1164.all;\nuse IEEE.numeric_std.al
 IDX_W = 5   # group index bits on I0..I4: up to 32 groups
 
 
-def ga_name(c):
+def ga_name(c, wide=False):
     return (f'lsq_ga_G{c.numGroups}_LE{c.numLdqEntries}_SE{c.numStqEntries}'
-            f'_LP{c.ldpAddrW}_SP{c.stpAddrW}')
+            f'_LP{c.ldpAddrW}_SP{c.stpAddrW}' + ('_W' if wide else ''))
 
 
 class PatchableGA:
-    def __init__(self, c):
+    """wide (lsq = "wide", lsq_subunits.py split --wide): also group_any_o, the OR of the groups'
+    group_init_valid, which the wide core takes instead of the groups' valids (its only use of
+    them), so that the core doesn't depend on the number of groups."""
+    def __init__(self, c, wide=False):
         self.c = c
-        self.name = ga_name(c)
+        self.wide = wide
+        self.name = ga_name(c, wide)
 
     # ---- the tables: (table, rows, width, value(group, row)) ----
     def tables(self):
@@ -139,6 +143,10 @@ class PatchableGA:
         if c.stpAddrW > 0:
             stq_port_idx_o = LogicVecArray(ctx, 'stq_port_idx', 'o', c.numStqEntries, c.stpAddrW)
         ga_ls_order_o = LogicVecArray(ctx, 'ga_ls_order', 'o', c.numLdqEntries, c.numStqEntries)
+        if self.wide:
+            group_any_o = Logic(ctx, 'group_any', 'o')
+            arch += f'\t{group_any_o.getNameWrite()} <= ' + \
+                ' or '.join(group_init_valid_i.getNameRead(g) for g in range(c.numGroups)) + ';\n'
 
         # free entries, as the generator's
         loads_sub = LogicVec(ctx, 'loads_sub', 'w', c.ldqAddrW)

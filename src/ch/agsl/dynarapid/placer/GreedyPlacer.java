@@ -590,6 +590,8 @@ public class GreedyPlacer implements Placer {
                 lsqs.add(n);
         if(lsqs.isEmpty())
             return true;
+        if(ch.agsl.dynarapid.lsq.LsqAssembler.JOINT) //the sub-units themselves, all LSQs together
+            return ch.agsl.dynarapid.lsq.LsqAssembler.placeJoint(lsqs, fabric, topRow, bottomRow, leftCol, rightCol, centeri, centerj);
         lsqs.sort(Comparator.comparingInt((Node n) -> -n.component.shapeList.get(0).currRow).thenComparing(n -> n.name));
 
         //each LSQ's anchors inside the window, by row
