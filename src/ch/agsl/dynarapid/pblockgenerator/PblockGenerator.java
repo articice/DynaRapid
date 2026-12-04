@@ -128,15 +128,38 @@ public class PblockGenerator
 
         int i = ResourceElement.starti;
 
+        //-Ddynarapid.distinctPatterns=true (option 3 of the LSQ work, 2026-11-15): one shape per column
+        //pattern the unit has no shape at yet (shapes already in the library count), so -num new
+        //shapes add -num patterns of start columns the unit can be placed at
+        Set<String> used = new HashSet<>();
+        if (DISTINCT)
+        {
+            java.io.File[] have = LocationParser.libraryPath(component.dcpName).toFile().listFiles();
+            java.util.regex.Pattern at = java.util.regex.Pattern.compile("_I\\d+_J(\\d+)_R\\d+_C\\d+_placedRouted\\.dcp$");
+            if (have != null)
+                for (java.io.File f : have)
+                {
+                    java.util.regex.Matcher m = at.matcher(f.getName());
+                    if (m.find())
+                        used.add(patternKey(i, Integer.parseInt(m.group(1))));
+                }
+            System.out.println("Distinct patterns: the unit has shapes at " + used.size() + " column pattern(s); building up to " + numShapes + " more");
+        }
+
         //Traverse through all starting sites, most relocatable first (see startColumns)
         for(int j : startColumns(i))
         {
+            if (DISTINCT && used.contains(patternKey(i, j)))
+                continue;
+            int before = component.pblockList.size();
             StringUtils.printIntro("Starting Location I = " + i + " J = " + j);
             if(!incrementRows(i, j))
             {
                 status = false;
                 break;
             }
+            if (DISTINCT && component.pblockList.size() > before)
+                used.add(patternKey(i, j));
 
             if(component.pblockList.size() >= numShapes)
             {
@@ -239,6 +262,22 @@ public class PblockGenerator
      * 3 shapes at columns 145-146, ~5k valid places, versus ~50k+ in common columns).
      * -Ddynarapid.pblockScan=edge restores the old order.
      */
+    static final boolean DISTINCT = Boolean.getBoolean("dynarapid.distinctPatterns");
+
+    //The resource pattern of the patternColumns() map columns from column j (row i): a shape built at
+    //j relocates to the columns with the same key
+    static String patternKey(int i, int j)
+    {
+        ArrayList<MapElement> row = MapElement.map.get(i);
+        StringBuilder k = new StringBuilder();
+        for(int c = 0; c < patternColumns(); c++)
+        {
+            MapElement e = (j + c < row.size()) ? row.get(j + c) : null;
+            k.append(e == null ? "-" : e.leftElementRootname + "/" + e.rightElementRootname).append('|');
+        }
+        return k.toString();
+    }
+
     static List<Integer> startColumns(int i)
     {
         List<Integer> cols = new ArrayList<>();
@@ -324,6 +363,7 @@ public class PblockGenerator
      */
     public boolean incrementRows(int i, int j)
     {
+        int before = component.pblockList.size();
         int minCol = findMinCol(i, j);
         //rows grow by incFactor before the first attempt: start just below the carry chain's height
         int rows = Math.max(0, minRows - component.incFactor);
@@ -349,6 +389,10 @@ public class PblockGenerator
                 return false;
 
             if(cols == minCol)
+                break;
+
+            //one shape per column pattern (DISTINCT): the next pattern instead of another aspect here
+            if(DISTINCT && component.pblockList.size() > before)
                 break;
 
             if(component.pblockList.size() >= numShapes)

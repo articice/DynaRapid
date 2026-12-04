@@ -22,6 +22,12 @@ PASS1_SHAPES=${PASS1_SHAPES:-3}
 MIN_FREE_MEM_GB=${MIN_FREE_MEM_GB:-10}
 JAVA_HEAP=${JAVA_HEAP:-6G}
 PASSES=${PASSES:-pass1 pass2}
+# JAVA_OPTS: extra JVM options for every DynaRapid step (e.g. -Ddynarapid.distinctPatterns=true with
+# PASS1_SHAPES=N: N more shapes per unit, each at a column pattern it has no shape at yet)
+JAVA_OPTS=${JAVA_OPTS:-}
+# PBLOCK_UTIL: logic utilization shapes are first tried at (GeneratePblocks -util), e.g. 0.5 for
+# shapes twice the unit's logic. Default: GeneratePblocks' own (1.0 for small units, 0.75 for large)
+PBLOCK_UTIL=${PBLOCK_UTIL:-}
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=$ROOT/libbuild/$PART${BUILD_TAG:+-$BUILD_TAG}   # BUILD_TAG: separate state for a second build
@@ -48,7 +54,7 @@ log() { echo "$(date '+%F %T') $*" | tee -a "$BUILD/build.log"; }
 
 java_run() { # <worker dir> <logfile> <class> <args...>
     local wdir=$1 logf=$2 cls=$3; shift 3
-    (cd "$wdir" && java -Xmx$JAVA_HEAP -cp "$CP" "ch.agsl.dynarapid.entry.$cls" "$@" -part "$PART") >> "$logf" 2>&1
+    (cd "$wdir" && java -Xmx$JAVA_HEAP $JAVA_OPTS -cp "$CP" "ch.agsl.dynarapid.entry.$cls" "$@" -part "$PART") >> "$logf" 2>&1
 }
 
 wait_for_memory() {
@@ -119,6 +125,7 @@ build_component() { # <worker id> <pass> <name>
 
     local num_args=()
     [ "$pass" = pass1 ] && num_args=(-num "$PASS1_SHAPES")
+    [ -n "$PBLOCK_UTIL" ] && num_args+=(-util "$PBLOCK_UTIL")
     java_run "$wdir" "$logf" GeneratePblocks -m "$name" -r "${num_args[@]}"
 
     local shapes=$(ls "$lib/$name"/*_placedRouted.dcp 2>/dev/null | wc -l)
