@@ -27,3 +27,14 @@ vivado*.log
 vivado_pid*.str
 .gradle/
 .idea/
+# the LSQ core slicer's work files (scripts/lsq_slice.sh: netlists, cosim) and its sub-units'
+# funcsim VHDL, regenerated from the core's synthesis
+library/lsqSlices/
+library/vhdlFiles/lsq/*_S6*.vhd
+scripts/__pycache__/
+# Vivado and router reports written into the working directory
+hd_visual/
+iter_*_CongestedCLBsAndNets.txt
+tight_setup_hold_pins.txt
+# the LSQ routing's pre-route checkpoint load script (GenerateRouted, -Ddynarapid.lsqDump)
+preroute_load.tcl
