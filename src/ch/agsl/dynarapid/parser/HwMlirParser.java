@@ -498,7 +498,10 @@ public class HwMlirParser {
      * are replaced by a CRC32 of their text.
      */
     public static String variantName(String unitName, String parameters) {
-        String base = unitName.startsWith("handshake.") ? unitName.substring("handshake.".length()) : unitName;
+        //Dynamatic's units (handshake.fork) and warp's memory-controller sub-units (warp.mc_rd_arb,
+        //warp flow/split_mc.py) by their bare name
+        String base = unitName.startsWith("handshake.") ? unitName.substring("handshake.".length())
+                : unitName.startsWith("warp.") ? unitName.substring("warp.".length()) : unitName;
         StringBuilder name = new StringBuilder(base);
         for (String item : splitTopLevel(parameters)) {
             item = item.trim();

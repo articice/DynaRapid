@@ -7,11 +7,14 @@
 //           without a store (its token waits with it).
 // Its bus window is memory n's, 0x10000 * (n + 1), one 32-bit word per 4 bytes; it also answers
 // its BUF_DEPTH register, 0x20 + 4n. win (= n + 1), num (= n) and depth are tied by the wrapper.
-// Library variants: wr_mem_ro_A<AW>, wr_mem_rw_A<AW>.
+// DW: element bits (8, 16 or 32), one element per bus word: a bus write keeps wdata's low DW bits,
+// a bus read returns the element zero-extended to 32 bits.
+// Library variants: wr_mem_ro_A<AW>, wr_mem_rw_A<AW> (DW = 32), wr_mem_ro_A<AW>_D<DW>, wr_mem_rw_A<AW>_D<DW>.
 `default_nettype none
 module wr_mem_ro_A10 #(
     parameter integer AW = 10,
-    parameter integer RW = 0
+    parameter integer RW = 0,
+    parameter integer DW = 32
 ) (
     input  wire          clk,
     input  wire          rst,
@@ -38,10 +41,10 @@ module wr_mem_ro_A10 #(
     // the circuit's port for this memory, and its start and end tokens
     input  wire          c_en,
     input  wire [AW-1:0] c_a,
-    output reg  [31:0]   c_q = 32'd0,
+    output reg  [DW-1:0] c_q = {DW{1'b0}},
     input  wire          c_we,
     input  wire [AW-1:0] c_wa,
-    input  wire [31:0]   c_wd,
+    input  wire [DW-1:0] c_wd,
     output wire          start_valid,
     input  wire          start_ready,
     input  wire          end_valid
@@ -52,10 +55,10 @@ module wr_mem_ro_A10 #(
     reg  [31:0]   host_q = 32'd0;
 
     generate if (RW == 0) begin : ro
-        (* ram_style = "block" *) reg [31:0] mem [0:(1 << AW) - 1];
+        (* ram_style = "block" *) reg [DW-1:0] mem [0:(1 << AW) - 1];
         always @(posedge clk) begin
             if (c_en) c_q <= mem[c_a];
-            if (tok_i && wr_i && in_win) mem[host_a] <= wdata;
+            if (tok_i && wr_i && in_win) mem[host_a] <= wdata[DW-1:0];
             host_q <= mem[host_a];
         end
 
@@ -70,13 +73,13 @@ module wr_mem_ro_A10 #(
             end
         end
     end else begin : rw
-        (* ram_style = "block" *) reg [31:0] mem [0:(1 << AW) - 1];
+        (* ram_style = "block" *) reg [DW-1:0] mem [0:(1 << AW) - 1];
         reg           hold = 1'b0, got = 1'b0;   // a bus read waiting for port B; its word read
         wire          core  = running && c_we;
         wire          b_we  = core || (tok_i && wr_i && in_win && !running);
         wire          b_en  = b_we || (hold && !core);
         wire [AW-1:0] b_a   = core ? c_wa : host_a;
-        wire [31:0]   b_d   = core ? c_wd : wdata;
+        wire [DW-1:0] b_d   = core ? c_wd : wdata[DW-1:0];
         always @(posedge clk) begin
             if (c_en) c_q <= mem[c_a];
             if (b_en) begin
