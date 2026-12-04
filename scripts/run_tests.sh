@@ -3,7 +3,8 @@
 # launcher from RapidWright's jars. usage: scripts/run_tests.sh [ConsoleLauncher options]
 set -eo pipefail
 DR=$(realpath "$(dirname "$0")/..")
-CP="$DR/build/classes/java/main:$DR/../bin:$DR/../jars/*"
+. "$DR/scripts/rapidwright.sh"
+CP="$DR/build/classes/java/main:$RW_CP"
 cd "$DR"
 find src -name '*.java' > build/srcs.txt
 javac -nowarn -encoding UTF-8 -cp "$CP" -d build/classes/java/main @build/srcs.txt 2>&1 | grep -v '^Note:' || true

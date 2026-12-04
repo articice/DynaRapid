@@ -15,7 +15,8 @@ T=$(realpath "$(dirname "$0")"); DR=$(realpath "$T/../../..")
 W=$(realpath -m "${1:-$(mktemp -d /tmp/exposure_synthetic.XXXXXX)}"); mkdir -p "$W"
 P=${2:-2.5}
 U=edr_probe
-CP="$DR/build/classes/java/main:$DR/../bin:$DR/../jars/*"
+. "$DR/scripts/rapidwright.sh"
+CP="$DR/build/classes/java/main:$RW_CP"
 source ~/Xilinx/Vivado/2022.1/settings64.sh > /dev/null
 
 # synthesis, as the library build does it (SynthesisTclGenerator): out of context, hierarchy kept

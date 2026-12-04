@@ -31,7 +31,8 @@ PBLOCK_UTIL=${PBLOCK_UTIL:-}
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=$ROOT/libbuild/$PART${BUILD_TAG:+-$BUILD_TAG}   # BUILD_TAG: separate state for a second build
-CP="$ROOT/build/classes/java/main:$ROOT/../bin:$ROOT/../jars/*"
+. "$ROOT/scripts/rapidwright.sh"
+CP="$ROOT/build/classes/java/main:$RW_CP"
 LIBDIR=$ROOT/library/placedRoutedDCPs/$PART-0.1.1
 
 mkdir -p "$BUILD/state" "$BUILD/logs"

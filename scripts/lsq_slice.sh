@@ -22,7 +22,8 @@ core=$1 part=${2:-xcu55n}
 [ -n "$core" ] || { sed -n '2,/^set /p' "$0" | sed 's/^# \{0,1\}//; /^set /d'; exit 2; }
 DR=$(realpath "$(dirname "$0")/..")
 case $part in xcu55n) full=xcu55n-fsvh2892-2L-e;; xcvu9p) full=xcvu9p-fsgd2104-2L-e;; *) echo "lsq_slice: part $part?"; exit 2;; esac
-CP="$DR/build/classes/java/main:$DR/../bin:$DR/../jars/*"
+. "$DR/scripts/rapidwright.sh"
+CP="$DR/build/classes/java/main:$RW_CP"
 S=$DR/library/vhdlSynthDCPs/$part E=$S/${core}_synth.edf O=$DR/library/lsqSlices/$part/$core
 [ -f "$E" ] || { echo "lsq_slice: no $E (GenerateSynthesis -m $core -vhdl -part $part)"; exit 2; }
 mkdir -p "$O"

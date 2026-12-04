@@ -13,7 +13,8 @@ set -o pipefail
 T=$(realpath "$(dirname "$0")"); DR=$(realpath "$T/../../..")
 W=$(realpath -m "${1:-$(mktemp -d /tmp/exposure_harness.XXXXXX)}"); rm -rf "$W/root"; mkdir -p "$W"
 U=mem_controller_ADDR_TYPE_i4_DATA_TYPE_i32_NUM_CONTROLS_2_NUM_LOADS_1_NUM_STORES_17
-CP="$DR/build/classes/java/main:$DR/../bin:$DR/../jars/*"
+. "$DR/scripts/rapidwright.sh"
+CP="$DR/build/classes/java/main:$RW_CP"
 
 (cd "$DR" && java -Xmx6G -cp "$CP" ch.agsl.dynarapid.entry.ExposeShape -part xcvu9p -m $U \
     -shape 60 39 7 6 -synth "$T/fixture" -root "$W/root") > "$W/expose.log" 2>&1
