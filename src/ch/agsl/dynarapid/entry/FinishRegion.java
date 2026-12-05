@@ -45,6 +45,9 @@ import java.util.*;
  *     -Dfinish.tiles=<file>        without a footprint: tiles outside the clock regions where Vivado
  *                                  routes this region's boundary nets (one name per line)
  *     -Dfinish.prohibited=<file>   sites with PROHIBIT (one name per line)
+ *     -Dfinish.keptFree=warn       report constant routes on the kept-free switch boxes instead of
+ *                                  failing (with a footprint and a placement list: the switch boxes
+ *                                  beside slice columns left out of placement, Holes.keepFree)
  *     -Dfinish.pplocs=<file>       the region's partition-pin nodes (get_pplocs: "<pin>\t<node>" per
  *                                  line, written with the abstract shell). A net from the static side
  *                                  that has one reaches the region's sinks only through it.
@@ -92,8 +95,16 @@ public class FinishRegion
         return false;
     }
 
+    //The kept-free switch boxes (Holes.keepFree) hold for the constant nets FinishRegion routes (steps
+    //4 and 5): Vivado refused a ground route through one (HDPostRouteDRC-04, INT_X97Y189, netecho -On1
+    //2026-12-05). Boundary routes crossed them in every finish Vivado accepted, and need them: with
+    //them closed, 563 of histogram's 654 boundary sinks failed (RapidWright 2024.2.3, 2026-12-05).
+    static boolean constRouting = false;
+
     static boolean allowed(Tile t)
     {
+        if (constRouting && ch.agsl.dynarapid.Holes.keptFree(t))
+            return false;
         if (!footprint.isEmpty())
             return footprint.contains(t.getName());
         return inCrs(t) || extraTiles.contains(t.getName());
@@ -178,6 +189,23 @@ public class FinishRegion
         Design base = Design.readCheckpoint(args[0]);
         Design dr = Design.readCheckpoint(args[1]);
         System.out.printf("FINISH read %.1f s%n", (System.currentTimeMillis() - t0) / 1000.0);
+        //the switch boxes beside slice columns DFX snapping leaves out of placement: in Vivado's
+        //routing footprint, but routing through them fails its contain-routing DRC (HDPostRouteDRC-04).
+        //DynaRapid's placer keeps them free (Holes); the same set here, from the same lists and the
+        //window's holes (-Ddynarapid.holes, as DynaRapid had it: a hole's cells are not kept free)
+        if (ff != null && plf != null)
+        {
+            if (System.getProperty("dynarapid.routingTiles") == null)
+                System.setProperty("dynarapid.routingTiles", ff);
+            if (System.getProperty("dynarapid.placementTiles") == null)
+                System.setProperty("dynarapid.placementTiles", plf);
+            if (System.getProperty("dynarapid.prohibitedSites") == null && pf != null)
+                System.setProperty("dynarapid.prohibitedSites", pf);
+            System.out.println("FINISH kept-free switch boxes: " + ch.agsl.dynarapid.Holes.keepFree(base.getDevice().getName()));
+        }
+        Set<PIP> basePips = new HashSet<>();
+        for (Net n : base.getNets())
+            basePips.addAll(n.getPIPs());
 
         //an abstract shell's GLOBAL_DUMMY_ROUTE stands for static routing that isn't in it. Where a
         //bidirectional switch of it continues a real net's stub, Vivado links the two in its own
@@ -446,7 +474,8 @@ public class FinishRegion
         long t2 = System.currentTimeMillis();
         List<Site> free = new ArrayList<>();
         for (Tile t : base.getDevice().getAllTiles())
-            if (footprint.isEmpty() ? inCrs(t) : footprint.contains(t.getName()))
+            if ((footprint.isEmpty() ? inCrs(t) : footprint.contains(t.getName()))
+                    && (placeable.isEmpty() || placeable.contains(t.getName())))
                 for (Site s : t.getSites())
                     if ((s.getSiteTypeEnum() == SiteTypeEnum.SLICEL || s.getSiteTypeEnum() == SiteTypeEnum.SLICEM)
                             && base.getSiteInstFromSite(s) == null && !prohibited.contains(s.getName()))
@@ -625,6 +654,7 @@ public class FinishRegion
                 (System.currentTimeMillis() - t3) / 1000.0, routed, pips, outside, failed - rerouteFailed, ripped, rerouted, rerouteFailed);
         failures.forEach(f -> System.out.println("FINISH   failed " + f));
 
+        constRouting = true;
         //4. constant pins of the ties: from the INT tile's VCC tie-off
         long t4 = System.currentTimeMillis();
         int left = 0;
@@ -683,6 +713,23 @@ public class FinishRegion
             }
             if (!more.isEmpty())
                 System.out.println("FINISH vivado neighbors: " + more.size() + " region nets around " + failedSinks.size() + " unreached sinks unrouted, Vivado routes them with the nets left");
+        }
+
+        //no constant net the region added may cross a kept-free switch box (Vivado would stop on it ~20
+        //min later); DynaRapid's own routes keep off them too (its routers' guard), boundary routes may cross
+        Map<String, List<PIP>> onKeptFree = new TreeMap<>();
+        for (Net n : base.getNets())
+            if (n.isStaticNet())
+                for (PIP p : n.getPIPs())
+                    if (ch.agsl.dynarapid.Holes.keptFree(p.getTile()) && !basePips.contains(p))
+                        onKeptFree.computeIfAbsent(n.getName(), k -> new ArrayList<>()).add(p);
+        if (!onKeptFree.isEmpty())
+        {
+            String msg = "FINISH kept-free switch boxes: " + onKeptFree.size() + " constant nets routed through them: "
+                    + onKeptFree.entrySet().stream().limit(8).map(e -> e.getKey() + " " + e.getValue()).collect(java.util.stream.Collectors.joining("; "));
+            if (!"warn".equals(System.getProperty("finish.keptFree")))
+                throw new IllegalStateException(msg);
+            System.out.println(msg);
         }
 
         long t5 = System.currentTimeMillis();

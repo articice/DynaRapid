@@ -167,6 +167,33 @@ public final class Holes
     //snapping leaves out beside the Laguna columns in row Y3)
     static final Set<String> SITELESS = Collections.synchronizedSet(new HashSet<>());
 
+    //A switch box kept free of routing beside a slice column left out of placement (SITELESS)
+    public static boolean keptFree(Tile t)
+    {
+        return t != null && SITELESS.contains(t.getName());
+    }
+
+    /**
+     * The switch boxes kept free of routing (SITELESS), for a process that doesn't place: builds
+     * DynaRapid's map of the part and blocks it as the placer does (block), from the same
+     * dynarapid.routingTiles / placementTiles lists. FinishRegion's router used the footprint alone
+     * and took them (netecho -On1 2026-12-05: GND through INT_X97Y189, Vivado HDPostRouteDRC-04;
+     * 2026-11-16 the same through INT_X41Y180, then let through). Returns how many; 0 without a
+     * placement list or for a part DynaRapid has no map of.
+     */
+    public static synchronized int keepFree(String part)
+    {
+        if (!SITELESS.isEmpty() || PLACE == null || ROUTE == null)
+            return SITELESS.size();
+        if (!ch.agsl.dynarapid.GenerateDesign.setPart(part))
+            return 0;
+        if (MapElement.map == null && !ch.agsl.dynarapid.map.MapBuilderFPGA.mapBuilderFPGA())
+            throw new IllegalStateException("no DynaRapid map of " + part);
+        Node[][] fabric = new Node[MapElement.map.size()][MapElement.map.get(0).size()];
+        block(fabric, Device.getDevice(ch.agsl.dynarapid.GenerateDesign.fpga_part));
+        return SITELESS.size();
+    }
+
     //No new routing on this tile
     public static boolean noRouting(Tile t)
     {
