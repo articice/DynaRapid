@@ -7,6 +7,7 @@ import com.xilinx.rapidwright.device.Node;
 import com.xilinx.rapidwright.rwroute.NodeStatus;
 import com.xilinx.rapidwright.rwroute.PartialRouter;
 import com.xilinx.rapidwright.rwroute.RWRouteConfig;
+import com.xilinx.rapidwright.rwroute.RouteNode;
 import com.xilinx.rapidwright.rwroute.RouteNodeGraph;
 import com.xilinx.rapidwright.timing.delayestimator.DelayEstimatorBase;
 import com.xilinx.rapidwright.timing.delayestimator.InterconnectInfo;
@@ -47,35 +48,31 @@ public class SafePartialRouter extends PartialRouter
         if (config.isTimingDriven())
         {
             DelayEstimatorBase estimator = new DelayEstimatorBase(design.getDevice(), new InterconnectInfo(), config.isUseUTurnNodes(), 0);
-            return new RouteNodeGraphPartialTimingDriven(rnodesTimer, design, config, estimator)
+            return new RouteNodeGraphPartialTimingDriven(design, config, estimator)
             {
+                //RapidWright 2024.2: isExcludedTile is static. A preserved route stays as it is (a library
+                //shape's own routing); otherwise no new routing outside the region or on the shell's nodes
                 @Override
-                protected boolean isExcludedTile(Node child)
+                protected boolean isExcluded(RouteNode parent, Node child)
                 {
-                    return Holes.noRouting(child.getTile()) || super.isExcludedTile(child);
-                }
-                @Override
-                protected boolean isExcluded(Node parent, Node child)
-                {
-                    //a preserved route stays as it is (a library shape's own routing)
-                    if (Holes.shell(child) && !isPartOfExistingRoute(parent, child))
+                    if (isPartOfExistingRoute(this, parent, child))
+                        return false;
+                    if (Holes.noRouting(child.getTile()) || Holes.shell(child))
                         return true;
                     return super.isExcluded(parent, child);
                 }
             };
         }
-        return new RouteNodeGraphPartial(rnodesTimer, design, config)
+        return new RouteNodeGraphPartial(design, config)
         {
+            //RapidWright 2024.2: isExcludedTile is static. A preserved route stays as it is (a library
+            //shape's own routing); otherwise no new routing outside the region or on the shell's nodes
             @Override
-            protected boolean isExcludedTile(Node child)
+            protected boolean isExcluded(RouteNode parent, Node child)
             {
-                return Holes.noRouting(child.getTile()) || super.isExcludedTile(child);
-            }
-            @Override
-            protected boolean isExcluded(Node parent, Node child)
-            {
-                //a preserved route stays as it is (a library shape's own routing)
-                if (Holes.shell(child) && !isPartOfExistingRoute(parent, child))
+                if (isPartOfExistingRoute(this, parent, child))
+                    return false;
+                if (Holes.noRouting(child.getTile()) || Holes.shell(child))
                     return true;
                 return super.isExcluded(parent, child);
             }
@@ -106,6 +103,6 @@ public class SafePartialRouter extends PartialRouter
         }
         RWRouteConfig config = new RWRouteConfig(args);
         config.setInvertGndToVccForLutInputs(INVERT_GND);
-        return routeDesign(design, new SafePartialRouter(design, config, pinsToRoute, softPreserve));
+        return routeDesign(new SafePartialRouter(design, config, pinsToRoute, softPreserve));
     }
 }

@@ -476,7 +476,9 @@ public class FinishRegion
             free.remove(best);
             Cell c = base.createCell(rp + "/" + leaf + "_lut", nl.getCellInstFromHierName(rp + "/" + leaf + "_lut"));
             base.placeCell(c, best, best.getBEL("A6LUT"));
-            c.getPinMappingsP2L().clear();
+            //RapidWright 2024.2 returns the mappings read-only
+            for (String pp : new ArrayList<>(c.getPinMappingsP2L().keySet()))
+                c.removePinMapping(pp);
             c.addPinMapping("A6", "I0");
             c.addPinMapping("O6", "O");
             SiteInst si = base.getSiteInstFromSite(best);

@@ -6,6 +6,7 @@ import com.xilinx.rapidwright.device.Node;
 import com.xilinx.rapidwright.rwroute.NodeStatus;
 import com.xilinx.rapidwright.rwroute.RWRoute;
 import com.xilinx.rapidwright.rwroute.RWRouteConfig;
+import com.xilinx.rapidwright.rwroute.RouteNode;
 import com.xilinx.rapidwright.rwroute.RouteNodeGraph;
 import com.xilinx.rapidwright.rwroute.RouteNodeGraphTimingDriven;
 import com.xilinx.rapidwright.timing.delayestimator.DelayEstimatorBase;
@@ -45,31 +46,22 @@ public class SafeRWRoute extends RWRoute
         if (config.isTimingDriven())
         {
             DelayEstimatorBase estimator = new DelayEstimatorBase(design.getDevice(), new InterconnectInfo(), config.isUseUTurnNodes(), 0);
-            return new RouteNodeGraphTimingDriven(rnodesTimer, design, config, estimator)
+            return new RouteNodeGraphTimingDriven(design, config, estimator)
             {
+                //RapidWright 2024.2: isExcludedTile is static; no new routing outside the region or on the shell's nodes
                 @Override
-                protected boolean isExcludedTile(Node child)
+                protected boolean isExcluded(RouteNode parent, Node child)
                 {
-                    return Holes.noRouting(child.getTile()) || super.isExcludedTile(child);
-                }
-                @Override
-                protected boolean isExcluded(Node parent, Node child)
-                {
-                    return Holes.shell(child) || super.isExcluded(parent, child);
+                    return Holes.noRouting(child.getTile()) || Holes.shell(child) || super.isExcluded(parent, child);
                 }
             };
         }
-        return new RouteNodeGraph(rnodesTimer, design, config)
+        return new RouteNodeGraph(design, config)
         {
             @Override
-            protected boolean isExcludedTile(Node child)
+            protected boolean isExcluded(RouteNode parent, Node child)
             {
-                return Holes.noRouting(child.getTile()) || super.isExcludedTile(child);
-            }
-            @Override
-            protected boolean isExcluded(Node parent, Node child)
-            {
-                return Holes.shell(child) || super.isExcluded(parent, child);
+                return Holes.noRouting(child.getTile()) || Holes.shell(child) || super.isExcluded(parent, child);
             }
         };
     }
@@ -79,6 +71,6 @@ public class SafeRWRoute extends RWRoute
     {
         RWRouteConfig config = new RWRouteConfig(new String[] {"--nonTimingDriven"});
         config.setInvertGndToVccForLutInputs(SafePartialRouter.INVERT_GND);
-        return routeDesign(design, new SafeRWRoute(design, config));
+        return routeDesign(new SafeRWRoute(design, config));
     }
 }
