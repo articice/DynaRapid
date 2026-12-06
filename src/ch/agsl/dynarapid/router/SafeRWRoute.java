@@ -14,7 +14,7 @@ import com.xilinx.rapidwright.timing.delayestimator.InterconnectInfo;
 
 import ch.agsl.dynarapid.Holes;
 
-//RWRoute whose static nets don't take occupied LUT outputs as sources (see StaticSources)
+//RWRoute whose static nets take only the LUT outputs that hold their constant as sources (see StaticSources)
 public class SafeRWRoute extends RWRoute
 {
     public SafeRWRoute(Design design, RWRouteConfig config)
@@ -25,7 +25,7 @@ public class SafeRWRoute extends RWRoute
     @Override
     protected NodeStatus getGlobalRoutingNodeStatus(Net net, Node node)
     {
-        if (net.isStaticNet() && StaticSources.occupiedLutOutput(getDesign(), node))
+        if (net.isStaticNet() && StaticSources.unusable(getDesign(), net, node))
             return NodeStatus.UNAVAILABLE;
         if (Holes.shell(node))
             return NodeStatus.UNAVAILABLE;

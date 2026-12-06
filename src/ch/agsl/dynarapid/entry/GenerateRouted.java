@@ -65,6 +65,8 @@ public class GenerateRouted {
             design = ch.agsl.dynarapid.router.SafePartialRouter.routeDesignPartial(design, null, softPreserve, false);
         ch.agsl.dynarapid.modules.StaticRoutes.invertedLutInputs(design);
         EncryptedCores.add(design.getNetlist(), unrouted);
+        //the backstop: constants only from LUT outputs that hold them (router/StaticSources)
+        ch.agsl.dynarapid.router.StaticSources.require(design, t -> true, "Routed");
         EncryptedCores.writeCheckpoint(design, finalLocation.toString());
         return true;
     }
@@ -104,6 +106,8 @@ public class GenerateRouted {
         //-O1 2026-11-15: the wrapper's constants, BUILD_ID read ffffffff in the netlist)
         ch.agsl.dynarapid.modules.StaticRoutes.invertedLutInputs(design);
         EncryptedCores.add(design.getNetlist(), unrouted);
+        //the backstop: constants only from LUT outputs that hold them (router/StaticSources)
+        ch.agsl.dynarapid.router.StaticSources.require(design, t -> true, "Routed");
         EncryptedCores.writeCheckpoint(design, finalLocation.toString());
         return true;
     }
@@ -203,6 +207,8 @@ public class GenerateRouted {
         int left = PartialRouter.getUnroutedPins(design).size();
         System.out.println("Unrouted pins left: " + left);
         EncryptedCores.add(design.getNetlist(), unrouted);
+        //the backstop: constants only from LUT outputs that hold them (router/StaticSources)
+        ch.agsl.dynarapid.router.StaticSources.require(design, t -> true, "Routed");
         EncryptedCores.writeCheckpoint(design, finalLocation.toString());
         return true;
     }

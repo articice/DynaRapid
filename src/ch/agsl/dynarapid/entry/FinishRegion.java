@@ -733,6 +733,10 @@ public class FinishRegion
             System.out.println(msg);
         }
 
+        //the backstop: the region's constants only from LUT outputs that hold them (router/StaticSources);
+        //the shell's own constant routing, outside the region's tiles, is Vivado's
+        ch.agsl.dynarapid.router.StaticSources.require(base, t -> placeable.isEmpty() ? allowed(t) : placeable.contains(t.getName()), "FINISH");
+
         long t5 = System.currentTimeMillis();
         //with <out>_load.tcl when the shell has encrypted cores (the CMACs): Vivado must open it that way
         ch.agsl.dynarapid.modules.EncryptedCores.writeCheckpoint(base, args[3]);

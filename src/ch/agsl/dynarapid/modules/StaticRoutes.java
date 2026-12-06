@@ -67,10 +67,11 @@ public final class StaticRoutes
     }
 
     /*
-     * After every unit is placed, before routing: a kept tree whose source is a LUT output now holding
-     * a cell is removed (with everything downhill of it; its pins are routed again). Vivado takes a free
-     * LUT in the shape's footprint as a constant source, and DynaRapid may later place another unit
-     * there (netecho 2026-11-15, 50% shapes: 19 sources on buffer/mux cells, 35-19 and GND CONFLICTS).
+     * After every unit is placed, before routing: a kept tree whose source StaticSources refuses is
+     * removed (with everything downhill of it; its pins are routed again). Vivado takes a free LUT in the
+     * shape's footprint as a constant source, and DynaRapid may later place another unit there (netecho
+     * 2026-11-15, 50% shapes: 19 sources on buffer/mux cells, 35-19 and GND CONFLICTS); a LUT mux
+     * output or a LUT as VCC source only holds its constant in a site Vivado configures itself.
      */
     public static void prune(Design d)
     {
@@ -84,7 +85,7 @@ public final class StaticRoutes
             java.util.ArrayDeque<Node> todo = new java.util.ArrayDeque<>();
             int sources = 0;
             for (Node s : down.keySet())
-                if (ch.agsl.dynarapid.router.StaticSources.occupiedLutOutput(d, s))
+                if (ch.agsl.dynarapid.router.StaticSources.unusable(d, net, s))
                 {
                     todo.add(s);
                     sources++;
@@ -98,7 +99,7 @@ public final class StaticRoutes
             if (!drop.isEmpty())
             {
                 net.getPIPs().removeIf(drop::contains);
-                System.out.println("Static routes: " + sources + " " + net.getName() + " sources on occupied LUTs, " + drop.size() + " PIPs removed");
+                System.out.println("Static routes: " + sources + " " + net.getName() + " sources on LUT outputs that won't hold the constant, " + drop.size() + " PIPs removed");
             }
             sourcePins(d, net);
         }

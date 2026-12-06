@@ -16,7 +16,7 @@ import ch.agsl.dynarapid.Holes;
 
 import java.util.Collection;
 
-//PartialRouter whose static nets don't take occupied LUT outputs as sources (see StaticSources)
+//PartialRouter whose static nets take only the LUT outputs that hold their constant as sources (see StaticSources)
 public class SafePartialRouter extends PartialRouter
 {
     public SafePartialRouter(Design design, RWRouteConfig config, Collection<SitePinInst> pinsToRoute, boolean softPreserve)
@@ -27,7 +27,7 @@ public class SafePartialRouter extends PartialRouter
     @Override
     protected NodeStatus getGlobalRoutingNodeStatus(Net net, Node node)
     {
-        if (net.isStaticNet() && StaticSources.occupiedLutOutput(getDesign(), node))
+        if (net.isStaticNet() && StaticSources.unusable(getDesign(), net, node))
             return NodeStatus.UNAVAILABLE;
         if (Holes.shell(node))
             return NodeStatus.UNAVAILABLE;
