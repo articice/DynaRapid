@@ -664,6 +664,7 @@ public class FinishRegion
             Node target = p.getConnectedNode();
             Node tie = Node.getNode(target.getTile(), "VCC_WIRE");
             sourceNode = null;
+            ppStart = null;
             List<Node> path = tie == null ? null : route(new HashSet<>(List.of(tie)), target, used);
             if (path == null)
             {
@@ -803,6 +804,7 @@ public class FinishRegion
                 if (!taken.contains((Node) f[0]) && Math.abs((Integer) f[1] - tx) <= 6 && Math.abs((Integer) f[2] - ty) <= 15)
                     sources.put((Node) f[0], f);
             sourceNode = null;
+            ppStart = null;
             List<Node> path = sources.isEmpty() ? null : route(sources.keySet(), target, owner.keySet());
             //a pin walled in by DynaRapid nets (every input wire taken): those nets are ripped up, the
             //pin routed, and they are routed again (or left to Vivado)
@@ -817,6 +819,7 @@ public class FinishRegion
                 {
                     ripped += rip.size();
                     sourceNode = null;
+                    ppStart = null;
                     path = route(sources.keySet(), target, owner.keySet());
                     List<String> ignored = new ArrayList<>();
                     for (Net o : rip)
@@ -970,10 +973,12 @@ public class FinishRegion
         //a net from the static side with a partition pin: the region's sinks hang below that node, never
         //off the static routing before it (DFX: Constraints 18-4430)
         Node pp = ppNode.get(n);
+        ppStart = null;
         if (pp != null && tree.contains(pp))
         {
             tree.clear();
             grow(tree, pp, from);
+            ppStart = pp;
         }
         List<Node> roots = new ArrayList<>();
         for (Node st : from.keySet())
@@ -1083,7 +1088,7 @@ public class FinishRegion
         if (lastExpanded < 50)
             for (Node s : tree)
             {
-                if (!allowed(s.getTile()) && !s.equals(sourceNode))
+                if (!allowed(s.getTile()) && !isStart(s))
                     continue;
                 for (Node d : s.getAllDownhillNodes())
                 {
@@ -1258,8 +1263,9 @@ public class FinishRegion
         PriorityQueue<Object[]> q = new PriorityQueue<>(Comparator.comparingInt(o -> (Integer) o[1]));
         for (Node s : tree)
         {
-            //grow only from wires whose switches the region may program (or the source pin itself)
-            if (!allowed(s.getTile()) && !s.equals(sourceNode))
+            //grow only from wires whose switches the region may program (or the source pin itself, or
+            //the partition-pin node)
+            if (!allowed(s.getTile()) && !isStart(s))
                 continue;
             cost.put(s, 0);
             q.add(new Object[] {s, h(s, tx, ty)});
@@ -1316,6 +1322,16 @@ public class FinishRegion
     static String lastReason;
     //the net's source pin wire: a start even outside the allowed tiles (a static driver next to the pblock)
     static Node sourceNode;
+    //the net's partition-pin node when its sinks hang below it: also a start outside the allowed tiles.
+    //Vivado puts some partition pins on wires that begin in the static rows next to the pblock and end
+    //inside it (BCU1525 regions 1 and 2: 66 and 81 pins, INT_X45Y717/NN4_W_BEG0 below Y720); the
+    //switches out of such a wire are in its end tile, inside the region
+    static Node ppStart;
+
+    static boolean isStart(Node s)
+    {
+        return s.equals(sourceNode) || s.equals(ppStart);
+    }
 
     static int h(Node n, int tx, int ty)
     {
